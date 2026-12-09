@@ -1,0 +1,20 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/v1/*"
+  to = "/.netlify/functions/chat"
+  status = 200
+  force = true
+
+[[headers]]
+  for = "/v1/*"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Access-Control-Allow-Headers = "Content-Type, Authorization, X-Custom-Keys, X-Test-Only-Custom, X-App-Name"
+    Access-Control-Allow-Methods = "GET, POST, OPTIONS"
+    Access-Control-Expose-Headers = "X-Router-Key-Slot, X-Router-Attempts"

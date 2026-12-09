@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated by owner UID in Mighty AI Router.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified account email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Account access role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "EncryptedVaultDoc": {
+      "title": "EncryptedVaultDoc",
+      "description": "AES-256-GCM encrypted router key vault envelope stored per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "v": {
+          "type": "integer",
+          "description": "Envelope format version."
+        },
+        "alg": {
+          "type": "string",
+          "enum": ["AES-256-GCM"],
+          "description": "Cipher algorithm."
+        },
+        "kdf": {
+          "type": "string",
+          "enum": ["PBKDF2-SHA256"],
+          "description": "Key derivation function."
+        },
+        "iter": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count."
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Base64 salt."
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "Base64 AES-GCM IV."
+        },
+        "ct": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 120000,
+          "description": "Base64 AES-GCM ciphertext."
+        },
+        "vaultMode": {
+          "type": "string",
+          "enum": ["device", "custom"],
+          "description": "Vault encryption mode."
+        },
+        "yetaCount": {
+          "type": "integer",
+          "description": "Count of Yeta keys stored."
+        },
+        "customCount": {
+          "type": "integer",
+          "description": "Count of Custom keys stored."
+        },
+        "connectedAppsCount": {
+          "type": "integer",
+          "description": "Count of connected apps registered."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "v",
+        "alg",
+        "kdf",
+        "iter",
+        "salt",
+        "iv",
+        "ct",
+        "vaultMode",
+        "yetaCount",
+        "customCount",
+        "connectedAppsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile isolated to owner and verified admin."
+    },
+    "/users/{userId}/vault/{vaultDocId}": {
+      "schema": { "$ref": "#/entities/EncryptedVaultDoc" },
+      "description": "Client-encrypted AES-256-GCM vault envelope belonging to the parent user."
+    }
+  }
+}

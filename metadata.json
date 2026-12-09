@@ -1,0 +1,6 @@
+{
+  "name": "Personal AI Multi-Key & Custom Router",
+  "description": "Personal AI API Gateway & Multi-Key Router for Netlify Functions supporting Yeta AI, custom OpenAI-compatible providers, load balancing, and auto-failover.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
