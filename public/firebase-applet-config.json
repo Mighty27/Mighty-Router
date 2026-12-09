@@ -1,0 +1,12 @@
+{
+  "projectId": "mighty-ai-router",
+  "appId": "1:518304310456:web:7d100231058ab17c03404d",
+  "apiKey": "AIzaSyB_-XTCIRnL79We2wSEvsG0Oo6hF_-yk-g",
+  "authDomain": "mighty-ai-router.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "mighty-ai-router.firebasestorage.app",
+  "messagingSenderId": "518304310456",
+  "measurementId": "G-W567BVQ8LV",
+  "oAuthClientId": "",
+  "recaptchaSiteKey": ""
+}

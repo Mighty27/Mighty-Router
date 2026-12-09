@@ -4982,7 +4982,10 @@
           }
           const firebaseConfig = await cfgRes.json();
           firebaseApp = initializeApp(firebaseConfig);
-          db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+          const dbId = firebaseConfig.firestoreDatabaseId;
+          db = dbId && dbId !== '(default)'
+            ? getFirestore(firebaseApp, dbId)
+            : getFirestore(firebaseApp);
           auth = getAuth(firebaseApp);
           googleProvider = new GoogleAuthProvider();
 

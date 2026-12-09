@@ -1,12 +1,12 @@
 {
-  "projectId": "cpns-tools-ind",
-  "appId": "1:13849213695:web:c884f3531db2510ca7eaca",
-  "apiKey": "AIzaSyBSR5gsKfCIsFmu4gIiJrbI1b3mCTmh1D8",
-  "authDomain": "cpns-tools-ind.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-personalaimultik-f03ac36e-899a-4ff4-a524-24f4e9d81cfd",
-  "storageBucket": "cpns-tools-ind.firebasestorage.app",
-  "messagingSenderId": "13849213695",
-  "measurementId": "",
-  "oAuthClientId": "13849213695-1t3haitks8dsfecmq3mi1dbujmo7jqi6.apps.googleusercontent.com",
+  "projectId": "mighty-ai-router",
+  "appId": "1:518304310456:web:7d100231058ab17c03404d",
+  "apiKey": "AIzaSyB_-XTCIRnL79We2wSEvsG0Oo6hF_-yk-g",
+  "authDomain": "mighty-ai-router.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "mighty-ai-router.firebasestorage.app",
+  "messagingSenderId": "518304310456",
+  "measurementId": "G-W567BVQ8LV",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }
