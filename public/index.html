@@ -273,9 +273,74 @@
           margin-bottom: 0.15rem;
         }
       }
+
+      /* Global Top Progress Bar & Boot/Page/Generate Loading Indicators */
+      #topLoadingBar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        height: 3px;
+        width: 0%;
+        z-index: 2100;
+        background: linear-gradient(90deg, #0ea5e9, #38bdf8, #22c55e);
+        box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+        opacity: 0;
+        pointer-events: none;
+        transition: width 0.25s ease, opacity 0.2s ease;
+      }
+
+      #topLoadingBar.is-active {
+        opacity: 1;
+      }
+
+      #appBootLoader {
+        position: fixed;
+        inset: 0;
+        z-index: 2090;
+        background: rgba(11, 15, 23, 0.96);
+        backdrop-filter: blur(8px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+        transition: opacity 0.25s ease, visibility 0.25s ease;
+      }
+
+      #appBootLoader.is-hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      .page-fade-in {
+        animation: routerPageFadeIn 0.22s ease-out;
+      }
+
+      @keyframes routerPageFadeIn {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
     </style>
   </head>
   <body>
+    <!-- Top Progress Bar (Navigation, Reload & Async Operations) -->
+    <div id="topLoadingBar" aria-hidden="true"></div>
+
+    <!-- Full-screen Boot & Reload Loading Overlay -->
+    <div id="appBootLoader" role="status" aria-live="polite">
+      <div class="text-center" style="max-width: 340px;">
+        <div class="spinner-border text-info mb-3" style="width: 2.75rem; height: 2.75rem;" role="status" aria-hidden="true"></div>
+        <div id="bootLoaderTitle" class="fw-bold text-white mb-1">Memuat Mighty AI Router...</div>
+        <div id="bootLoaderSubtext" class="small text-secondary">Menyiapkan koneksi aman &amp; brankas cloud Anda</div>
+      </div>
+    </div>
+
     <!-- Top Sticky Navbar with Burger Menu Button -->
     <header class="router-navbar sticky-top py-2 py-md-3">
       <div class="container">
@@ -437,6 +502,14 @@
 
     <!-- Main Single-Page-Per-Route Container -->
     <main class="container py-4">
+      <!-- Page Switch Inline Loading Indicator -->
+      <div id="pageTransitionLoader" class="d-none mb-3" role="status" aria-live="polite">
+        <div class="router-subpanel px-3 py-2 d-inline-flex align-items-center gap-2 small text-info">
+          <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+          <span id="pageTransitionText">Memuat halaman...</span>
+        </div>
+      </div>
+
       <!-- AUTH GATE PAGE (Clean Login & Sign Up Entry) -->
       <section id="page-auth" data-page="auth" aria-labelledby="auth-heading">
         <div class="router-card auth-clean-card p-4 p-md-5">
@@ -715,7 +788,25 @@
             <div class="col-12 col-lg-5">
               <div class="router-subpanel p-3 h-100 d-flex flex-column justify-content-center">
                 <div class="small text-secondary mb-1">Header Autentikasi</div>
-                <code class="text-light break-all small">Authorization: Bearer &lt;ROUTER_MASTER_KEY&gt;</code>
+                <code id="gatewayAuthHeaderCode" class="text-light break-all small">Authorization: Bearer &lt;ROUTER_MASTER_KEY&gt;</code>
+                <div id="gatewayAuthNoteText" class="small text-secondary mt-1">Opsional jika Router Master Key belum diatur.</div>
+              </div>
+            </div>
+            <div class="col-12">
+              <div class="router-subpanel p-3 d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-2 border border-info border-opacity-25">
+                <div class="min-w-0">
+                  <div class="d-flex align-items-center gap-2 flex-wrap small fw-semibold text-white">
+                    <i class="bi bi-hdd-network text-info"></i>
+                    <span>Status Server Gateway (untuk Web Eksternal)</span>
+                    <span id="gatewayServerSyncBadge" class="badge text-bg-secondary">Memeriksa...</span>
+                  </div>
+                  <div id="gatewayServerSyncText" class="small text-secondary mt-1">
+                    API key aktif Anda otomatis disinkronkan ke endpoint server agar bisa dipanggil langsung oleh web/app lain.
+                  </div>
+                </div>
+                <button id="gatewaySyncNowBtn" type="button" class="btn btn-sm btn-outline-info flex-shrink-0">
+                  <i class="bi bi-arrow-repeat me-1"></i>Sinkronkan ke Server
+                </button>
               </div>
             </div>
           </div>
@@ -1057,6 +1148,16 @@
           </div>
 
           <div id="playgroundErrorAlert" class="alert alert-danger py-2 px-3 small d-none mb-3" role="alert"></div>
+
+          <div id="playgroundGeneratingBanner" class="router-subpanel px-3 py-2 mb-3 d-none border border-info border-opacity-25" role="status" aria-live="polite">
+            <div class="d-flex align-items-center justify-content-between gap-2 small">
+              <div class="d-flex align-items-center gap-2 text-info fw-medium">
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                <span id="playgroundGeneratingText">Sedang men-generate respons AI dari router...</span>
+              </div>
+              <span id="playgroundGeneratingTimer" class="font-mono text-secondary tabular-nums">0.0s</span>
+            </div>
+          </div>
 
           <pre id="playgroundOutput" class="playground-output" aria-live="polite">Siap menguji. Klik "Input Prompt &amp; Kirim" atau "Cek Model".</pre>
         </div>
@@ -2241,6 +2342,11 @@
 
       // Gateway & Exports
       const gatewayBaseUrlText = document.getElementById('gatewayBaseUrlText');
+      const gatewayAuthHeaderCode = document.getElementById('gatewayAuthHeaderCode');
+      const gatewayAuthNoteText = document.getElementById('gatewayAuthNoteText');
+      const gatewayServerSyncBadge = document.getElementById('gatewayServerSyncBadge');
+      const gatewayServerSyncText = document.getElementById('gatewayServerSyncText');
+      const gatewaySyncNowBtn = document.getElementById('gatewaySyncNowBtn');
       const copyGatewayUrlBtn = document.getElementById('copyGatewayUrlBtn');
       const curlSnippetPre = document.getElementById('curlSnippetPre');
       const jsSnippetPre = document.getElementById('jsSnippetPre');
@@ -2252,6 +2358,17 @@
       const exportPlainEnvPre = document.getElementById('exportPlainEnvPre');
       const copyEncryptedEnvBtn = document.getElementById('copyEncryptedEnvBtn');
       const copyPlainEnvBtn = document.getElementById('copyPlainEnvBtn');
+
+      // Global Loading UI Elements
+      const topLoadingBar = document.getElementById('topLoadingBar');
+      const appBootLoader = document.getElementById('appBootLoader');
+      const bootLoaderTitle = document.getElementById('bootLoaderTitle');
+      const bootLoaderSubtext = document.getElementById('bootLoaderSubtext');
+      const pageTransitionLoader = document.getElementById('pageTransitionLoader');
+      const pageTransitionText = document.getElementById('pageTransitionText');
+      const playgroundGeneratingBanner = document.getElementById('playgroundGeneratingBanner');
+      const playgroundGeneratingText = document.getElementById('playgroundGeneratingText');
+      const playgroundGeneratingTimer = document.getElementById('playgroundGeneratingTimer');
 
       // Playground Page & Modal
       const openPlaygroundInputModalBtn = document.getElementById('openPlaygroundInputModalBtn');
@@ -2311,6 +2428,42 @@
         btnEl.innerHTML = isPassword ? '<i class="bi bi-eye-slash"></i>' : '<i class="bi bi-eye"></i>';
       }
 
+      let topBarTimer = null;
+      let pageLoaderTimer = null;
+
+      function startTopLoadingBar(pct = 65) {
+        if (!topLoadingBar) return;
+        clearTimeout(topBarTimer);
+        topLoadingBar.classList.add('is-active');
+        topLoadingBar.style.width = `${pct}%`;
+      }
+
+      function finishTopLoadingBar() {
+        if (!topLoadingBar) return;
+        topLoadingBar.style.width = '100%';
+        clearTimeout(topBarTimer);
+        topBarTimer = setTimeout(() => {
+          topLoadingBar.classList.remove('is-active');
+          topLoadingBar.style.width = '0%';
+        }, 220);
+      }
+
+      function showBootLoader(title = 'Memuat Mighty AI Router...', subtext = 'Menyiapkan koneksi aman & brankas cloud Anda') {
+        if (bootLoaderTitle) bootLoaderTitle.textContent = title;
+        if (bootLoaderSubtext) bootLoaderSubtext.textContent = subtext;
+        if (appBootLoader) appBootLoader.classList.remove('is-hidden');
+        startTopLoadingBar(72);
+      }
+
+      function hideBootLoader() {
+        if (appBootLoader) appBootLoader.classList.add('is-hidden');
+        finishTopLoadingBar();
+      }
+
+      window.addEventListener('beforeunload', () => {
+        showBootLoader('Memuat Ulang Mighty AI Router...', 'Menyegarkan sesi dan brankas API Anda');
+      });
+
       // Multi-page Hash Router (Strictly gated by authentication)
       function navigateToPage(route, updateHash = true) {
         if (!currentUser) {
@@ -2318,14 +2471,35 @@
             sec.classList.toggle('d-none', sec.dataset.page !== 'auth');
           });
           activePageSubtitle.classList.add('d-none');
+          if (pageTransitionLoader) pageTransitionLoader.classList.add('d-none');
           return;
         }
 
         const targetRoute = ROUTE_TITLES[route] ? route : 'dashboard';
+        const isSwitching = currentRoute !== targetRoute;
         currentRoute = targetRoute;
 
+        if (isSwitching) {
+          startTopLoadingBar(55);
+          if (pageTransitionLoader && pageTransitionText) {
+            pageTransitionText.textContent = `Membuka ${ROUTE_TITLES[targetRoute].replace(/^Halaman:\s*/i, '')}...`;
+            pageTransitionLoader.classList.remove('d-none');
+          }
+          clearTimeout(pageLoaderTimer);
+          pageLoaderTimer = setTimeout(() => {
+            if (pageTransitionLoader) pageTransitionLoader.classList.add('d-none');
+            finishTopLoadingBar();
+          }, 200);
+        }
+
         document.querySelectorAll('section[data-page]').forEach((sec) => {
-          sec.classList.toggle('d-none', sec.dataset.page !== targetRoute);
+          const isMatch = sec.dataset.page === targetRoute;
+          sec.classList.toggle('d-none', !isMatch);
+          if (isMatch && isSwitching) {
+            sec.classList.remove('page-fade-in');
+            void sec.offsetWidth;
+            sec.classList.add('page-fade-in');
+          }
         });
 
         document.querySelectorAll('.nav-drawer-link[data-route]').forEach((btn) => {
@@ -2545,18 +2719,100 @@
         return getAccountDerivedPassphrase(currentUser.uid);
       }
 
+      let lastServerGatewaySyncCount = null;
+
+      function updateServerGatewaySyncUI({ synced = false, count = 0, error = '' } = {}) {
+        if (!gatewayServerSyncBadge || !gatewayServerSyncText) return;
+        if (error) {
+          gatewayServerSyncBadge.className = 'badge text-bg-warning text-dark';
+          gatewayServerSyncBadge.textContent = 'Perlu Sinkronisasi';
+          gatewayServerSyncText.textContent = error;
+          return;
+        }
+        if (synced && count > 0) {
+          gatewayServerSyncBadge.className = 'badge text-bg-success bg-opacity-25 text-success';
+          gatewayServerSyncBadge.innerHTML = `<i class="bi bi-check-circle-fill me-1"></i>${count} Key Aktif di Server`;
+          gatewayServerSyncText.textContent = `Server gateway siap melayani request /v1/chat/completions dari web atau aplikasi eksternal Anda (${count} key aktif).`;
+        } else if (synced && count === 0) {
+          gatewayServerSyncBadge.className = 'badge text-bg-secondary';
+          gatewayServerSyncBadge.textContent = '0 Key Aktif';
+          gatewayServerSyncText.textContent = 'Tambahkan Yeta Key atau Custom Provider aktif agar web eksternal dapat menggunakan router ini.';
+        } else {
+          gatewayServerSyncBadge.className = 'badge text-bg-secondary';
+          gatewayServerSyncBadge.textContent = 'Menyinkronkan...';
+        }
+      }
+
+      async function syncGatewayKeysToServer({ silent = true } = {}) {
+        if (!currentUser || isVaultLocked) return false;
+        const activeYeta = vaultState.yetaKeys
+          .filter((k) => k.enabled !== false && k.apiKey)
+          .map((k) => ({ name: k.name, apiKey: k.apiKey, enabled: true }));
+        const activeCustom = vaultState.customKeys
+          .filter((k) => k.enabled !== false && k.apiKey)
+          .map((k) => ({
+            name: k.name,
+            baseUrl: normalizeBaseUrl(k.baseUrl),
+            apiKey: k.apiKey,
+            modelOverride: k.modelOverride || '',
+            enabled: true,
+          }));
+
+        try {
+          const idToken = await currentUser.getIdToken();
+          const res = await fetch('/api/gateway/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              routerMasterKey: vaultState.routerMasterKey.trim(),
+              yetaKeys: activeYeta,
+              customKeys: activeCustom,
+            }),
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          lastServerGatewaySyncCount = Number(data?.activeSlotsCount) || 0;
+          updateServerGatewaySyncUI({ synced: true, count: lastServerGatewaySyncCount });
+          if (!silent) {
+            showToast(`Server gateway tersinkron (${lastServerGatewaySyncCount} key aktif).`, 'success');
+          }
+          return true;
+        } catch (err) {
+          console.warn('syncGatewayKeysToServer warning:', err);
+          updateServerGatewaySyncUI({
+            synced: false,
+            error: 'Gagal sinkronisasi ke server gateway lokal. Klik "Sinkronkan ke Server" untuk mencoba ulang.',
+          });
+          if (!silent) {
+            showToast('Gagal menyinkronkan key ke server gateway.', 'warning');
+          }
+          return false;
+        }
+      }
+
       async function persistEncryptedVault() {
         if (!currentUser || isVaultLocked || !activePassphrase) return;
+        startTopLoadingBar(60);
         try {
           const envelope = await encryptVaultData(vaultState, activePassphrase);
           localStorage.setItem(getActiveVaultStorageKey(), JSON.stringify(envelope));
           if (!vaultCipherInspector.classList.contains('d-none')) {
             vaultCipherRawPre.textContent = JSON.stringify(envelope, null, 2);
           }
-          await pushEncryptedVaultToCloud(envelope);
+          await Promise.all([
+            pushEncryptedVaultToCloud(envelope),
+            syncGatewayKeysToServer({ silent: true }),
+          ]);
         } catch (err) {
           console.error('persistEncryptedVault error:', err);
           showToast('Gagal mengenkripsi & menyimpan vault.', 'danger');
+        } finally {
+          finishTopLoadingBar();
         }
       }
 
@@ -2733,6 +2989,7 @@
         }
 
         await migrateLegacyPlaintextIfAny();
+        await syncGatewayKeysToServer({ silent: true });
         renderAll();
         updateCloudSyncUI(true);
         probeRouterConnection({ showFeedback: false, checkModels: false });
@@ -3030,12 +3287,33 @@
         const v1Url = `${window.location.origin}/v1`;
         gatewayBaseUrlText.textContent = v1Url;
 
+        const hasMaster = Boolean(vaultState.routerMasterKey && vaultState.routerMasterKey.trim());
+        const masterDisplayToken = hasMaster ? vaultState.routerMasterKey.trim() : 'YOUR_ROUTER_MASTER_KEY';
+        if (gatewayAuthHeaderCode) {
+          gatewayAuthHeaderCode.textContent = hasMaster
+            ? 'Authorization: Bearer <ROUTER_MASTER_KEY_ANDA>'
+            : 'Authorization: Bearer <OPSIONAL>';
+        }
+        if (gatewayAuthNoteText) {
+          gatewayAuthNoteText.textContent = hasMaster
+            ? 'Master Key aktif: sertakan Bearer token Anda pada request web eksternal.'
+            : 'Master Key belum diatur — web eksternal bisa langsung mengakses tanpa token atau isi Master Key di menu Master Key.';
+        }
+
+        const serverPoolCount =
+          typeof serverStatusSnapshot?.serverPoolCount === 'number'
+            ? serverStatusSnapshot.serverPoolCount
+            : lastServerGatewaySyncCount;
+        if (typeof serverPoolCount === 'number') {
+          updateServerGatewaySyncUI({ synced: true, count: serverPoolCount });
+        }
+
         const curlCode = [
           `curl -X POST "${v1Url}/chat/completions" \\`,
           `  -H "Content-Type: application/json" \\`,
-          `  -H "Authorization: Bearer YOUR_ROUTER_MASTER_KEY" \\`,
+          ...(hasMaster ? [`  -H "Authorization: Bearer ${masterDisplayToken}" \\`] : []),
           `  -d '{`,
-          `    "model": "gpt-4o-mini",`,
+          `    "model": "${modelInput?.value?.trim() || 'gpt-4o-mini'}",`,
           `    "messages": [{"role": "user", "content": "Halo router!"}],`,
           `    "stream": false`,
           `  }'`,
@@ -3046,10 +3324,10 @@
           `  method: "POST",`,
           `  headers: {`,
           `    "Content-Type": "application/json",`,
-          `    "Authorization": "Bearer YOUR_ROUTER_MASTER_KEY"`,
+          ...(hasMaster ? [`    "Authorization": "Bearer ${masterDisplayToken}"`] : []),
           `  },`,
           `  body: JSON.stringify({`,
-          `    model: "gpt-4o-mini",`,
+          `    model: "${modelInput?.value?.trim() || 'gpt-4o-mini'}",`,
           `    messages: [{ role: "user", content: "Halo router!" }],`,
           `    stream: false`,
           `  })`,
@@ -3060,6 +3338,29 @@
 
         curlSnippetPre.textContent = curlCode;
         jsSnippetPre.textContent = jsCode;
+      }
+
+      if (gatewaySyncNowBtn) {
+        gatewaySyncNowBtn.addEventListener('click', async () => {
+          if (!currentUser) return;
+          if (isVaultLocked) {
+            openUnlockModal();
+            return;
+          }
+          gatewaySyncNowBtn.disabled = true;
+          const origHtml = gatewaySyncNowBtn.innerHTML;
+          gatewaySyncNowBtn.innerHTML =
+            '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Menyinkronkan...';
+          startTopLoadingBar(65);
+          try {
+            await syncGatewayKeysToServer({ silent: false });
+            await probeRouterConnection({ showFeedback: false, checkModels: false });
+          } finally {
+            gatewaySyncNowBtn.disabled = false;
+            gatewaySyncNowBtn.innerHTML = origHtml;
+            finishTopLoadingBar();
+          }
+        });
       }
 
       function renderPlaygroundSummary() {
@@ -3720,6 +4021,7 @@
           };
           unlockVaultPassphraseInput.value = '';
           if (unlockVaultModal) unlockVaultModal.hide();
+          await syncGatewayKeysToServer({ silent: true });
           renderAll();
           probeRouterConnection({ showFeedback: false, checkModels: false });
           showToast('Vault berhasil didekripsi ke sesi aktif.', 'success');
@@ -3842,12 +4144,21 @@
       );
 
       generateMasterKeyBtn.addEventListener('click', async () => {
-        const generated = generateRandomSecret('sk-router-', 16);
-        masterKeyConfigInput.value = generated;
-        masterKeyConfigInput.type = 'text';
-        toggleMasterConfigVisBtn.innerHTML = '<i class="bi bi-eye-slash"></i>';
-        const env = await encryptVaultData({ apiKey: generated }, activePassphrase || 'preview-key');
-        masterLiveCipherPreview.textContent = formatCipherPreview(env);
+        const origHtml = generateMasterKeyBtn.innerHTML;
+        generateMasterKeyBtn.disabled = true;
+        generateMasterKeyBtn.innerHTML =
+          '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Generating...';
+        try {
+          const generated = generateRandomSecret('sk-router-', 16);
+          masterKeyConfigInput.value = generated;
+          masterKeyConfigInput.type = 'text';
+          toggleMasterConfigVisBtn.innerHTML = '<i class="bi bi-eye-slash"></i>';
+          const env = await encryptVaultData({ apiKey: generated }, activePassphrase || 'preview-key');
+          masterLiveCipherPreview.textContent = formatCipherPreview(env);
+        } finally {
+          generateMasterKeyBtn.disabled = false;
+          generateMasterKeyBtn.innerHTML = origHtml;
+        }
       });
 
       masterKeyForm.addEventListener('submit', async (e) => {
@@ -4154,9 +4465,13 @@
       async function probeRouterConnection({ showFeedback = true, checkModels = true } = {}) {
         if (isProbingConnection) return;
         isProbingConnection = true;
+        const origProbeBtnHtml = dashCheckConnectionBtn.innerHTML;
         if (showFeedback) {
           connectionProbeState.status = 'checking';
           dashCheckConnectionBtn.disabled = true;
+          dashCheckConnectionBtn.innerHTML =
+            '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Menguji...';
+          startTopLoadingBar(55);
           renderDashboard();
         }
 
@@ -4167,8 +4482,25 @@
           const elapsed = Math.round(performance.now() - started);
 
           if (statusRes.ok) {
-            const statusJson = await statusRes.json();
+            let statusJson = await statusRes.json();
             serverStatusSnapshot = statusJson;
+
+            // Auto-recover server gateway key pool if server restarted while user has active keys
+            if (
+              currentUser &&
+              !isVaultLocked &&
+              Number(statusJson.serverPoolCount) === 0 &&
+              getAllActivePoolKeys().length > 0
+            ) {
+              const recovered = await syncGatewayKeysToServer({ silent: true });
+              if (recovered) {
+                const retryRes = await fetch('/v1/status', { method: 'GET', headers });
+                if (retryRes.ok) {
+                  statusJson = await retryRes.json();
+                  serverStatusSnapshot = statusJson;
+                }
+              }
+            }
 
             let discoveredModels = connectionProbeState.discoveredModels || [];
             let probeStatus = statusJson.totalSlots > 0 ? 'connected' : 'idle';
@@ -4233,6 +4565,8 @@
         } finally {
           isProbingConnection = false;
           dashCheckConnectionBtn.disabled = false;
+          dashCheckConnectionBtn.innerHTML = origProbeBtnHtml;
+          if (showFeedback) finishTopLoadingBar();
           renderAll();
         }
       }
@@ -4680,13 +5014,34 @@
         sendRequestBtn.disabled = true;
         openPlaygroundInputModalBtn.disabled = true;
         const originalBtnHtml = sendRequestBtn.innerHTML;
+        const originalTriggerBtnHtml = openPlaygroundInputModalBtn.innerHTML;
         sendRequestBtn.innerHTML =
-          '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Mengirim...';
+          '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Men-generate...';
+        openPlaygroundInputModalBtn.innerHTML =
+          '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Men-generate...';
 
-        playgroundOutput.textContent = stream ? 'Menghubungkan stream SSE...' : 'Menunggu respons dari router...';
-        updateTelemetry({ slot: '-', attempts: '-', latency: '-', status: 'Loading' });
+        startTopLoadingBar(45);
+        if (playgroundGeneratingBanner) {
+          playgroundGeneratingBanner.classList.remove('d-none');
+        }
+        if (playgroundGeneratingText) {
+          playgroundGeneratingText.textContent = stream
+            ? 'Men-generate respons AI (streaming SSE)...'
+            : 'Men-generate respons AI dari router...';
+        }
+        if (playgroundGeneratingTimer) {
+          playgroundGeneratingTimer.textContent = '0.0s';
+        }
 
         const started = performance.now();
+        const genTimerInterval = setInterval(() => {
+          if (playgroundGeneratingTimer) {
+            playgroundGeneratingTimer.textContent = `${((performance.now() - started) / 1000).toFixed(1)}s`;
+          }
+        }, 100);
+
+        playgroundOutput.textContent = stream ? 'Menghubungkan stream SSE...' : 'Menunggu respons dari router...';
+        updateTelemetry({ slot: '-', attempts: '-', latency: '-', status: 'Generating...' });
 
         try {
           const res = await fetch('/v1/chat/completions', {
@@ -4827,10 +5182,16 @@
           showPlaygroundError(`Error: ${msg}`);
           playgroundOutput.textContent = msg;
         } finally {
+          clearInterval(genTimerInterval);
           isRequestInFlight = false;
           sendRequestBtn.disabled = false;
           openPlaygroundInputModalBtn.disabled = false;
           sendRequestBtn.innerHTML = originalBtnHtml;
+          openPlaygroundInputModalBtn.innerHTML = originalTriggerBtnHtml;
+          if (playgroundGeneratingBanner) {
+            playgroundGeneratingBanner.classList.add('d-none');
+          }
+          finishTopLoadingBar();
         }
       });
 
@@ -5097,6 +5458,11 @@
       }
 
       async function bootstrapMightyRouter() {
+        showBootLoader('Memuat Mighty AI Router...', 'Menyiapkan konfigurasi & sesi Firebase');
+        const safetyBootTimer = setTimeout(() => {
+          hideBootLoader();
+        }, 8000);
+
         try {
           const cfgRes = await fetch('/firebase-applet-config.json');
           if (!cfgRes.ok) {
@@ -5114,6 +5480,7 @@
           testFirestoreConnection();
 
           onAuthStateChanged(auth, async (user) => {
+            clearTimeout(safetyBootTimer);
             authReady = true;
             currentUser = user || null;
             cloudVaultExists = false;
@@ -5133,18 +5500,26 @@
               revealedIds.clear();
               testResults.clear();
               navigateToPage('auth', false);
+              hideBootLoader();
               return;
             }
 
+            showBootLoader('Memuat Brankas Akun...', 'Menarik & menyinkronkan API key dari Cloud Firestore');
             const cleaned = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
             navigateToPage(ROUTE_TITLES[cleaned] ? cleaned : 'dashboard', true);
-            await initializeVaultForUser(currentUser);
+            try {
+              await initializeVaultForUser(currentUser);
+            } finally {
+              hideBootLoader();
+            }
           });
         } catch (err) {
+          clearTimeout(safetyBootTimer);
           authGateStatusAlert.textContent =
             'Konfigurasi autentikasi Firebase tidak ditemukan. Pastikan firebase-applet-config.json tersedia.';
           authGateStatusAlert.className = 'alert alert-warning small py-2 px-3 mb-4';
           navigateToPage('auth', false);
+          hideBootLoader();
         }
       }
 

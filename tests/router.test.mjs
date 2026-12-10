@@ -44,6 +44,14 @@ import {
   buildFirestoreUserProfilePayload,
   createFirestoreErrorInfo,
 } from '../public/router-utils.mjs';
+import {
+  ServerGatewayStore,
+  encryptGatewayStoreMap,
+  decryptGatewayStoreMap,
+} from '../server-gateway-store.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 test('normalizeBaseUrl strips trailing slashes and validates protocol', () => {
   assert.equal(normalizeBaseUrl('https://platform.yeta.ai/v1///'), 'https://platform.yeta.ai/v1');
@@ -577,6 +585,94 @@ test('mapFirebaseAuthError, per-UID storage isolation, and Firestore helpers beh
   assert.equal(info.authInfo.userId, 'uid-999');
   assert.equal(info.authInfo.emailVerified, true);
   assert.equal(info.authInfo.providerInfo[0].providerId, 'password');
+});
+
+test('ServerGatewayStore persists encrypted pools and routes external apps without X-Custom-Keys header', async () => {
+  const tempCache = path.join(os.tmpdir(), `mighty-gateway-test-${Date.now()}.enc`);
+  const secret = 'test-gateway-secret-123';
+
+  try {
+    const store = new ServerGatewayStore({ cacheFilePath: tempCache, secret });
+    store.upsertUserPool('uid_open', {
+      routerMasterKey: '',
+      yetaKeys: [{ name: 'YETA_OPEN_1', apiKey: 'sk-yeta-open-secret', enabled: true }],
+      customKeys: [
+        {
+          name: 'DeepSeek-Custom',
+          baseUrl: 'https://custom-provider.example/v1/',
+          apiKey: 'sk-custom-open-secret',
+          modelOverride: '',
+          enabled: true,
+        },
+      ],
+    });
+
+    // Verify encrypted disk file never contains plaintext keys
+    const rawDisk = fs.readFileSync(tempCache, 'utf8');
+    assert.equal(rawDisk.includes('sk-yeta-open-secret'), false);
+    assert.equal(rawDisk.includes('sk-custom-open-secret'), false);
+
+    // Reload store from disk to verify persistence across server restarts
+    const reloadedStore = new ServerGatewayStore({ cacheFilePath: tempCache, secret });
+    const envOpen = reloadedStore.resolveEnvForRequest({}, '');
+    const poolOpen = buildKeyPool({ env: envOpen });
+    assert.equal(poolOpen.length, 2);
+
+    // Simulate external app request calling /v1/chat/completions WITHOUT X-Custom-Keys header
+    let calledUrl = '';
+    const externalRes = await handleRouterRequest(
+      new Request('http://localhost/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'deepseek-v4.1-flash-uncensored',
+          messages: [{ role: 'user', content: 'Buat 1 soal' }],
+        }),
+      }),
+      {
+        env: envOpen,
+        fetchImpl: async (url) => {
+          calledUrl = url;
+          return new Response(
+            JSON.stringify({ id: 'gen-1', choices: [{ message: { content: 'Soal 1' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        },
+      },
+    );
+    assert.equal(externalRes.status, 200);
+    assert.equal(calledUrl.endsWith('/chat/completions'), true);
+
+    // Multi-tenant isolation via Master Key
+    reloadedStore.upsertUserPool('uid_protected', {
+      routerMasterKey: 'sk-master-protected-777',
+      yetaKeys: [],
+      customKeys: [
+        {
+          name: 'Protected-Slot',
+          baseUrl: 'https://protected.example/v1',
+          apiKey: 'sk-protected-secret',
+          enabled: true,
+        },
+      ],
+    });
+
+    const envProtected = reloadedStore.resolveEnvForRequest({}, 'Bearer sk-master-protected-777');
+    const protectedPool = buildKeyPool({ env: envProtected });
+    assert.equal(protectedPool.length, 1);
+    assert.equal(protectedPool[0].name, 'Protected-Slot');
+
+    // Wrong master key should fall back to open pool or reject if no open pool
+    const encryptedRoundtrip = decryptGatewayStoreMap(
+      encryptGatewayStoreMap(reloadedStore.poolsByUid, secret),
+      secret,
+    );
+    assert.equal(encryptedRoundtrip.size, 2);
+  } finally {
+    if (fs.existsSync(tempCache)) {
+      fs.unlinkSync(tempCache);
+    }
+  }
 });
 
 

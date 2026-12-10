@@ -523,12 +523,14 @@ export async function handleRouterRequest(req, { env = process.env, fetchImpl = 
     }
 
     const serverPool = buildKeyPool({ env: effectiveEnv, customKeysHeader, testOnlyCustom });
+    const serverOnlyPool = serverPool.filter((s) => s.source !== 'header-custom');
     return jsonResponse({
       ok: true,
       routerVersion: '1.0.0',
       masterKeyConfigured: Boolean(effectiveEnv?.ROUTER_MASTER_KEY?.trim()),
       defaultBaseUrl: DEFAULT_BASE_URL,
       totalSlots: serverPool.length,
+      serverPoolCount: serverOnlyPool.length,
       lastModelUsed: runtimeTelemetry.lastModelUsed,
       lastSlotUsed: runtimeTelemetry.lastSlotUsed,
       lastResponseAt: runtimeTelemetry.lastResponseAt,
@@ -648,7 +650,7 @@ export async function handleRouterRequest(req, { env = process.env, fetchImpl = 
       {
         error: {
           message:
-            'Tidak ada API Key aktif yang tersedia. Tambahkan API Key custom di dashboard atau konfigurasi environment variable YETA_KEY_1 / CUSTOM_KEYS_JSON di Netlify.',
+            'Tidak ada API Key aktif yang tersedia di server gateway. Buka dashboard Mighty AI Router pada URL ini dan pastikan API Key aktif sudah tersinkron, atau konfigurasi YETA_KEY_1 / CUSTOM_KEYS_JSON / ENCRYPTED_ROUTER_CONFIG.',
           type: 'configuration_error',
           code: 'no_active_keys',
         },

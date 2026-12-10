@@ -1,15 +1,62 @@
 import dotenv from 'dotenv';
 import express, { type Request as ExpressRequest, type Response as ExpressResponse } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import chatFunction from './netlify/functions/chat.mjs';
+import { handleRouterRequest } from './netlify/functions/chat.mjs';
+import { ServerGatewayStore } from './server-gateway-store.mjs';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const publicDir = path.resolve(__dirname, 'public');
+const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+
+function loadFirebaseConfigSafely() {
+  try {
+    return JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+const firebaseConfig = loadFirebaseConfigSafely();
+const gatewayCacheSecret =
+  process.env.GATEWAY_CACHE_SECRET ||
+  `${firebaseConfig.projectId || 'mighty-ai-router'}:${firebaseConfig.apiKey || 'local-cache'}`;
+
+const gatewayStore = new ServerGatewayStore({
+  cacheFilePath: path.resolve(__dirname, '.gateway-runtime-cache.enc'),
+  secret: gatewayCacheSecret,
+});
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string } | null> {
+  const apiKey = typeof firebaseConfig.apiKey === 'string' ? firebaseConfig.apiKey.trim() : '';
+  if (!apiKey || !idToken) return null;
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      },
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const user = Array.isArray(data?.users) ? data.users[0] : null;
+    if (!user?.localId) return null;
+    return {
+      uid: String(user.localId),
+      email: String(user.email || ''),
+    };
+  } catch {
+    return null;
+  }
+}
 
 const app = express();
 const PORT = 3000;
@@ -24,6 +71,44 @@ async function readRawBody(req: ExpressRequest): Promise<Buffer | undefined> {
   }
   return Buffer.concat(chunks);
 }
+
+app.post('/api/gateway/sync', async (req: ExpressRequest, res: ExpressResponse) => {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const idToken = match ? match[1].trim() : '';
+    if (!idToken) {
+      res.status(401).json({ ok: false, error: 'Missing Firebase ID token.' });
+      return;
+    }
+
+    const verifiedUser = await verifyFirebaseIdToken(idToken);
+    if (!verifiedUser) {
+      res.status(401).json({ ok: false, error: 'Invalid or expired Firebase ID token.' });
+      return;
+    }
+
+    const bodyBuffer = await readRawBody(req);
+    const rawJson = bodyBuffer ? bodyBuffer.toString('utf8') : '{}';
+    const parsed = JSON.parse(rawJson);
+
+    const saved = gatewayStore.upsertUserPool(verifiedUser.uid, parsed);
+    const activeSlotsCount = saved.yetaKeys.length + saved.customKeys.length;
+
+    res.json({
+      ok: true,
+      uid: verifiedUser.uid,
+      activeSlotsCount,
+      masterKeyConfigured: Boolean(saved.routerMasterKey),
+    });
+  } catch (err) {
+    console.error('Gateway sync error:', err);
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal menyinkronkan key ke server gateway.',
+    });
+  }
+});
 
 app.all(
   ['/v1', '/v1/*', '/.netlify/functions/chat', '/.netlify/functions/chat/*'],
@@ -50,7 +135,11 @@ app.all(
         body: bodyBuffer && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
       });
 
-      const webResponse = await chatFunction(webRequest);
+      const effectiveEnv = gatewayStore.resolveEnvForRequest(
+        process.env,
+        headers.get('authorization') || '',
+      );
+      const webResponse = await handleRouterRequest(webRequest, { env: effectiveEnv });
 
       res.status(webResponse.status);
       webResponse.headers.forEach((value: string, key: string) => {
@@ -88,7 +177,7 @@ app.all(
 );
 
 app.get('/firebase-applet-config.json', (_req: ExpressRequest, res: ExpressResponse) => {
-  res.sendFile(path.resolve(__dirname, 'firebase-applet-config.json'));
+  res.sendFile(firebaseConfigPath);
 });
 
 app.use(express.static(publicDir));
