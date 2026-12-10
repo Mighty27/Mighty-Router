@@ -19,6 +19,12 @@
   force = true
 
 [[redirects]]
+  from = "/v1"
+  to = "/.netlify/functions/chat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/v1/*"
   to = "/.netlify/functions/chat/:splat"
   status = 200

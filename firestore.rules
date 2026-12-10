@@ -139,6 +139,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGatewayConfig(data) {
+      return data.keys().hasAll(['ownerId', 'masterKeyRequired', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'masterKeyRequired', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.masterKeyRequired is bool
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && request.auth.uid == adminId;
@@ -237,6 +246,28 @@ service cloud.firestore {
         ]);
 
       allow delete: if isValidPoolId(poolId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /gatewayConfig/{configId} {
+      allow get: if configId == 'public';
+      allow list: if false;
+
+      allow create: if configId == 'public'
+        && isSignedIn()
+        && isValidGatewayConfig(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if configId == 'public'
+        && isSignedIn()
+        && isValidGatewayConfig(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['masterKeyRequired', 'updatedAt']);
+
+      allow delete: if configId == 'public' && (isOwner(existing().ownerId) || isAdmin());
     }
   }
 }

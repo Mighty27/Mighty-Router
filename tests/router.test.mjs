@@ -179,7 +179,7 @@ test('handleRouterRequest handles OPTIONS, 401 auth, empty pool, and failover wi
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] }),
     }),
-    { env: {} },
+    { env: {}, fetchImpl: async () => new Response('Not Found', { status: 404 }) },
   );
   assert.equal(emptyRes.status, 400);
   const emptyJson = await emptyRes.json();
@@ -811,6 +811,53 @@ test('Netlify Function handles /api/gateway/sync and cold-start Cloud Gateway Po
   );
   assert.equal(coldStartRes.status, 200);
   assert.equal(upstreamAuthSeen, 'Bearer sk-yeta-cloud-coldstart');
+
+  // 4. Cold-start request to /v1 without auth OR with wrong key returns 401 invalid_api_key when gatewayConfig/public enforces Master Key
+  resetRuntimeGatewayPools();
+  const coldAuthFetch = async (url) => {
+    const urlStr = String(url);
+    if (urlStr.includes('/documents/gatewayConfig/public')) {
+      return new Response(
+        JSON.stringify({ fields: { masterKeyRequired: { booleanValue: true } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (urlStr.includes('/documents/gatewayPools/')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return new Response('unexpected: ' + urlStr, { status: 500 });
+  };
+
+  const noAuthV1Res = await handleRouterRequest(
+    new Request('https://my-site.netlify.app/v1', { method: 'GET' }),
+    {
+      env: { FIREBASE_PROJECT_ID: 'mighty-ai-router', FIREBASE_WEB_API_KEY: 'test-web-key' },
+      fetchImpl: coldAuthFetch,
+    },
+  );
+  assert.equal(noAuthV1Res.status, 401);
+  const noAuthJson = await noAuthV1Res.json();
+  assert.equal(noAuthJson.error.code, 'invalid_api_key');
+  assert.equal(noAuthJson.error.type, 'authentication_error');
+
+  const wrongKeyRes = await handleRouterRequest(
+    new Request('https://my-site.netlify.app/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer sk-wrong-master-key',
+      },
+      body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] }),
+    }),
+    {
+      env: { FIREBASE_PROJECT_ID: 'mighty-ai-router', FIREBASE_WEB_API_KEY: 'test-web-key' },
+      fetchImpl: coldAuthFetch,
+    },
+  );
+  assert.equal(wrongKeyRes.status, 401);
+  const wrongKeyJson = await wrongKeyRes.json();
+  assert.equal(wrongKeyJson.error.code, 'invalid_api_key');
+
   resetRuntimeGatewayPools();
 });
 

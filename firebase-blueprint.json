@@ -208,6 +208,29 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GatewayPublicStatus": {
+      "title": "GatewayPublicStatus",
+      "description": "Non-secret public flag indicating whether a Router Master Key is enforced on the serverless gateway.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "masterKeyRequired": {
+          "type": "boolean",
+          "description": "Whether incoming /v1 requests require Router Master Key."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "masterKeyRequired", "updatedAt"]
     }
   },
   "firestore": {
@@ -222,6 +245,10 @@
     "/gatewayPools/{poolId}": {
       "schema": { "$ref": "#/entities/GatewayPoolDoc" },
       "description": "Master-key-encrypted gateway key pool document indexed by SHA-256(Router Master Key) for serverless Netlify runtime."
+    },
+    "/gatewayConfig/{configId}": {
+      "schema": { "$ref": "#/entities/GatewayPublicStatus" },
+      "description": "Non-secret gateway master-key enforcement flag (configId == 'public')."
     }
   }
 }

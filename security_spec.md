@@ -31,3 +31,4 @@
 11. **Orphaned vault write on `/users/uid1/vault/primary`**: Parent `/users/uid1` does not exist, fails Master Gate `exists(...)`.
 12. **Vault algorithm tampering / ciphertext overflow**: `alg: "NONE"` or `ct.size() > 120000` fails `isValidEncryptedVault()` and `isValidGatewayPool()`.
 13. **Cross-owner overwrite / list enumeration on `/gatewayPools`**: `list` is denied (`if false`) and updating another owner's `poolId` fails `isOwner(existing().ownerId)`.
+14. **Gateway public flag spoofing on `/gatewayConfig`**: Only `configId == 'public'` with `masterKeyRequired: bool` is allowed; `list` is denied (`if false`), and non-owners cannot overwrite `gatewayConfig/public`.

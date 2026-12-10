@@ -22,9 +22,11 @@ const runtimeTelemetry = {
 };
 
 const runtimeGatewayPools = new Map();
+let runtimeGatewayPublicFlag = { masterKeyRequired: false, checkedAt: 0 };
 
 export function resetRuntimeGatewayPools() {
   runtimeGatewayPools.clear();
+  runtimeGatewayPublicFlag = { masterKeyRequired: false, checkedAt: 0 };
 }
 
 export function resetRuntimeTelemetry() {
@@ -36,6 +38,7 @@ export function resetRuntimeTelemetry() {
   runtimeTelemetry.slotStats.clear();
   runtimeTelemetry.connectedClients.clear();
   runtimeGatewayPools.clear();
+  runtimeGatewayPublicFlag = { masterKeyRequired: false, checkedAt: 0 };
 }
 
 export function isQuotaExhaustedError(status, message = '') {
@@ -605,6 +608,35 @@ export async function fetchCloudGatewayPoolEnv({
   }
 }
 
+export async function fetchCloudGatewayPublicFlag({ baseEnv = {}, fetchImpl = fetch } = {}) {
+  const now = Date.now();
+  if (runtimeGatewayPublicFlag.checkedAt > 0 && now - runtimeGatewayPublicFlag.checkedAt < 15000) {
+    return runtimeGatewayPublicFlag.masterKeyRequired;
+  }
+
+  const fbConfig = loadFirebaseConfigSafely(baseEnv);
+  if (!fbConfig.projectId) return false;
+
+  const dbId = fbConfig.firestoreDatabaseId || '(default)';
+  const flagUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    fbConfig.projectId,
+  )}/databases/${encodeURIComponent(dbId)}/documents/gatewayConfig/public`;
+
+  try {
+    const res = await fetchImpl(flagUrl, { method: 'GET' });
+    if (!res.ok) {
+      runtimeGatewayPublicFlag = { masterKeyRequired: false, checkedAt: now };
+      return false;
+    }
+    const doc = await res.json();
+    const required = Boolean(extractFirestoreFieldValue(doc?.fields?.masterKeyRequired));
+    runtimeGatewayPublicFlag = { masterKeyRequired: required, checkedAt: now };
+    return required;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Combines key slots from 3 sources:
  * 1) Dynamic YETA_KEY_* environment variables
@@ -832,16 +864,36 @@ export async function handleRouterRequest(req, { env = process.env, fetchImpl = 
   if (
     !testOnlyCustom &&
     !hasAnyEnvKeys(effectiveEnv) &&
-    !effectiveEnv.ROUTER_MASTER_KEY &&
-    /^Bearer\s+.+/i.test(authHeader)
+    !effectiveEnv.ROUTER_MASTER_KEY
   ) {
-    const cloudEnv = await fetchCloudGatewayPoolEnv({
-      baseEnv: effectiveEnv,
-      authHeader,
-      fetchImpl,
-    });
-    if (cloudEnv) {
-      effectiveEnv = cloudEnv;
+    if (/^Bearer\s+.+/i.test(authHeader)) {
+      const cloudEnv = await fetchCloudGatewayPoolEnv({
+        baseEnv: effectiveEnv,
+        authHeader,
+        fetchImpl,
+      });
+      if (cloudEnv) {
+        effectiveEnv = cloudEnv;
+      }
+    }
+
+    if (!effectiveEnv.ROUTER_MASTER_KEY && !hasAnyEnvKeys(effectiveEnv)) {
+      const masterRequired = await fetchCloudGatewayPublicFlag({
+        baseEnv: effectiveEnv,
+        fetchImpl,
+      });
+      if (masterRequired) {
+        return jsonResponse(
+          {
+            error: {
+              message: 'Unauthorized: Router Master Key tidak valid atau tidak disertakan.',
+              type: 'authentication_error',
+              code: 'invalid_api_key',
+            },
+          },
+          401,
+        );
+      }
     }
   }
 

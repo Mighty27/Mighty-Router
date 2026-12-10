@@ -805,6 +805,9 @@
                   </div>
                 </div>
                 <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                  <button id="gatewayCopyRulesBtn" type="button" class="btn btn-sm btn-warning text-dark fw-semibold d-none">
+                    <i class="bi bi-shield-lock me-1"></i>Salin Firestore Rules
+                  </button>
                   <button id="gatewayQuickMasterBtn" type="button" class="btn btn-sm btn-info text-dark fw-semibold d-none">
                     <i class="bi bi-key-fill me-1"></i>Buat Master Key Permanen
                   </button>
@@ -2353,6 +2356,7 @@
       const gatewayAuthNoteText = document.getElementById('gatewayAuthNoteText');
       const gatewayServerSyncBadge = document.getElementById('gatewayServerSyncBadge');
       const gatewayServerSyncText = document.getElementById('gatewayServerSyncText');
+      const gatewayCopyRulesBtn = document.getElementById('gatewayCopyRulesBtn');
       const gatewayQuickMasterBtn = document.getElementById('gatewayQuickMasterBtn');
       const gatewaySyncNowBtn = document.getElementById('gatewaySyncNowBtn');
       const copyGatewayUrlBtn = document.getElementById('copyGatewayUrlBtn');
@@ -2747,6 +2751,9 @@
         if (gatewayQuickMasterBtn) {
           gatewayQuickMasterBtn.classList.toggle('d-none', hasMaster);
         }
+        if (gatewayCopyRulesBtn) {
+          gatewayCopyRulesBtn.classList.toggle('d-none', !(hasMaster && meta?.cloudPoolRuleWarning && !meta?.cloudPoolSaved));
+        }
 
         if (error) {
           gatewayServerSyncBadge.className = 'badge text-bg-warning text-dark';
@@ -2763,8 +2770,8 @@
           }
           if (hasMaster && meta?.cloudPoolRuleWarning && !meta?.cloudPoolSaved) {
             gatewayServerSyncBadge.className = 'badge text-bg-warning text-dark';
-            gatewayServerSyncBadge.innerHTML = `<i class="bi bi-cloud-slash me-1"></i>${count} Key (Perlu Aturan Cloud Pool)`;
-            gatewayServerSyncText.textContent = `Gateway sesi aktif (${count} key), tetapi koleksi /gatewayPools belum diizinkan pada Firestore Rules di Firebase Console. Perbarui firestore.rules agar Netlify Serverless membaca key secara permanen.`;
+            gatewayServerSyncBadge.innerHTML = `<i class="bi bi-cloud-slash me-1"></i>${count} Key (Update Firestore Rules)`;
+            gatewayServerSyncText.textContent = `Cloud Pool Firestore ditolak (PERMISSION_DENIED). Klik "Salin Firestore Rules", tempel ke Firebase Console -> Firestore Database -> Rules -> Publish, lalu klik Sinkronkan ke Server.`;
             return;
           }
           gatewayServerSyncBadge.className = 'badge text-bg-success bg-opacity-25 text-success';
@@ -2783,6 +2790,24 @@
         }
       }
 
+      async function syncGatewayPublicFlag(masterRequired) {
+        if (!db || !currentUser) return;
+        const cfgRef = doc(db, 'gatewayConfig', 'public');
+        const snap = await getDoc(cfgRef);
+        if (snap.exists()) {
+          await updateDoc(cfgRef, {
+            masterKeyRequired: Boolean(masterRequired),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(cfgRef, {
+            ownerId: currentUser.uid,
+            masterKeyRequired: Boolean(masterRequired),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
       async function syncCloudGatewayPool(masterKey, activeYeta, activeCustom) {
         if (!db || !currentUser) return { saved: false, ruleWarning: false };
         const poolStorageKey = `mighty_ai_router_pool_id_${currentUser.uid}`;
@@ -2796,6 +2821,11 @@
               // ignore cleanup errors
             }
             localStorage.removeItem(poolStorageKey);
+          }
+          try {
+            await syncGatewayPublicFlag(false);
+          } catch {
+            // ignore flag update error when clearing
           }
           return { saved: false, ruleWarning: false };
         }
@@ -2844,6 +2874,7 @@
               createdAt: serverTimestamp(),
             });
           }
+          await syncGatewayPublicFlag(true);
           localStorage.setItem(poolStorageKey, poolId);
           return { saved: true, ruleWarning: false };
         } catch (err) {
@@ -2936,7 +2967,12 @@
             meta: lastGatewaySyncMeta,
           });
           if (!silent) {
-            if (serverData?.runtime === 'netlify' && !masterKey && !cloudResult.saved && activeCount > 0) {
+            if (masterKey && cloudResult.ruleWarning && !cloudResult.saved) {
+              showToast(
+                'Sesi aktif, tapi Cloud Pool Firestore ditolak! Klik "Salin Firestore Rules" lalu Publish di Firebase Console.',
+                'warning',
+              );
+            } else if (serverData?.runtime === 'netlify' && !masterKey && !cloudResult.saved && activeCount > 0) {
               showToast(
                 `Tersinkron ke sesi Netlify (${activeCount} key). Buat Router Master Key untuk sinkronisasi permanen!`,
                 'info',
@@ -3511,6 +3547,36 @@
 
         curlSnippetPre.textContent = curlCode;
         jsSnippetPre.textContent = jsCode;
+      }
+
+      if (gatewayCopyRulesBtn) {
+        gatewayCopyRulesBtn.addEventListener('click', () => {
+          const rulesSnippet = [
+            "rules_version = '2';",
+            'service cloud.firestore {',
+            '  match /databases/{database}/documents {',
+            '    match /{document=**} { allow read, write: if false; }',
+            "    function isValidId(id) { return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\\\-]+$'); }",
+            "    function isValidPoolId(id) { return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$'); }",
+            '    function incoming() { return request.resource.data; }',
+            '    function existing() { return resource.data; }',
+            '    function isSignedIn() { return request.auth != null; }',
+            '    function isVerifiedUser() { return isSignedIn() && request.auth.token.email_verified == true; }',
+            '    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }',
+            "    function isAdmin() { return isVerifiedUser() && (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) || request.auth.token.email == 'MojangArcher27@gmail.com'); }",
+            "    function isValidUserProfile(data, userId) { return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) && data.uid is string && isValidId(data.uid) && data.uid == userId && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 && data.email is string && data.email.size() >= 3 && data.email.size() <= 160 && data.role in ['user', 'admin'] && data.createdAt is timestamp && data.updatedAt is timestamp; }",
+            "    function isValidEncryptedVault(data, userId) { return data.keys().hasAll(['ownerId', 'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'vaultMode', 'yetaCount', 'customCount', 'connectedAppsCount', 'createdAt', 'updatedAt']) && data.keys().hasOnly(['ownerId', 'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'vaultMode', 'yetaCount', 'customCount', 'connectedAppsCount', 'createdAt', 'updatedAt']) && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId && data.v is int && data.v == 1 && data.alg == 'AES-256-GCM' && data.kdf == 'PBKDF2-SHA256' && data.iter is int && data.iter >= 10000 && data.iter <= 1000000 && data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 128 && data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 && data.ct is string && data.ct.size() >= 16 && data.ct.size() <= 120000 && data.vaultMode in ['device', 'custom'] && data.yetaCount is int && data.yetaCount >= 0 && data.yetaCount <= 500 && data.customCount is int && data.customCount >= 0 && data.customCount <= 500 && data.connectedAppsCount is int && data.connectedAppsCount >= 0 && data.connectedAppsCount <= 500 && data.createdAt is timestamp && data.updatedAt is timestamp; }",
+            "    function isValidGatewayPool(data, poolId) { return isValidPoolId(poolId) && data.keys().hasAll(['ownerId', 'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'slotsCount', 'createdAt', 'updatedAt']) && data.keys().hasOnly(['ownerId', 'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'slotsCount', 'createdAt', 'updatedAt']) && data.ownerId is string && isValidId(data.ownerId) && data.v is int && data.v == 1 && data.alg == 'AES-256-GCM' && data.kdf == 'PBKDF2-SHA256' && data.iter is int && data.iter >= 10000 && data.iter <= 1000000 && data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 128 && data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 && data.ct is string && data.ct.size() >= 16 && data.ct.size() <= 120000 && data.slotsCount is int && data.slotsCount >= 0 && data.slotsCount <= 500 && data.createdAt is timestamp && data.updatedAt is timestamp; }",
+            "    function isValidGatewayConfig(data) { return data.keys().hasAll(['ownerId', 'masterKeyRequired', 'updatedAt']) && data.keys().hasOnly(['ownerId', 'masterKeyRequired', 'updatedAt']) && data.ownerId is string && isValidId(data.ownerId) && data.masterKeyRequired is bool && data.updatedAt is timestamp; }",
+            '    match /admins/{adminId} { allow get: if isVerifiedUser() && request.auth.uid == adminId; allow list, create, update, delete: if false; }',
+            "    match /users/{userId} { allow get: if isValidId(userId) && (isOwner(userId) || isAdmin()); allow list: if isAdmin(); allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming(), userId) && incoming().uid == request.auth.uid && incoming().role == 'user' && incoming().createdAt == request.time && incoming().updatedAt == request.time; allow update: if isValidId(userId) && isValidUserProfile(incoming(), userId) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (isAdmin() || (isOwner(userId) && incoming().role == existing().role && incoming().email == existing().email && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))); allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin()); match /vault/{vaultDocId} { allow get: if isValidId(userId) && isValidId(vaultDocId) && (isOwner(userId) || isAdmin()); allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid; allow create: if isValidId(userId) && isValidId(vaultDocId) && isOwner(userId) && isValidEncryptedVault(incoming(), userId) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && (exists(/databases/$(database)/documents/users/$(userId)) || existsAfter(/databases/$(database)/documents/users/$(userId))); allow update: if isValidId(userId) && isValidId(vaultDocId) && isValidEncryptedVault(incoming(), userId) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (isAdmin() || (isOwner(userId) && exists(/databases/$(database)/documents/users/$(userId)) && incoming().diff(existing()).affectedKeys().hasOnly(['v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'vaultMode', 'yetaCount', 'customCount', 'connectedAppsCount', 'updatedAt']))); allow delete: if isValidId(userId) && isValidId(vaultDocId) && (isOwner(userId) || isAdmin()); } }",
+            "    match /gatewayPools/{poolId} { allow get: if isValidPoolId(poolId); allow list: if false; allow create: if isValidPoolId(poolId) && isSignedIn() && isValidGatewayPool(incoming(), poolId) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/users/$(request.auth.uid)); allow update: if isValidPoolId(poolId) && isSignedIn() && isValidGatewayPool(incoming(), poolId) && isOwner(existing().ownerId) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'slotsCount', 'updatedAt']); allow delete: if isValidPoolId(poolId) && (isOwner(existing().ownerId) || isAdmin()); }",
+            "    match /gatewayConfig/{configId} { allow get: if configId == 'public'; allow list: if false; allow create: if configId == 'public' && isSignedIn() && isValidGatewayConfig(incoming()) && incoming().ownerId == request.auth.uid && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/users/$(request.auth.uid)); allow update: if configId == 'public' && isSignedIn() && isValidGatewayConfig(incoming()) && (isOwner(existing().ownerId) || isAdmin()) && incoming().ownerId == existing().ownerId && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['masterKeyRequired', 'updatedAt']); allow delete: if configId == 'public' && (isOwner(existing().ownerId) || isAdmin()); }",
+            '  }',
+            '}',
+          ].join('\n');
+          copyText(rulesSnippet, 'Firestore Rules disalin! Tempel ke Firebase Console -> Firestore -> Rules lalu Publish.');
+        });
       }
 
       if (gatewayQuickMasterBtn) {
