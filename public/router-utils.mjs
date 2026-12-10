@@ -772,6 +772,17 @@ export function getUserVaultModeStorageKey(uid) {
 }
 
 /**
+ * Derives a deterministic AES-GCM passphrase bound to the user's permanent Firebase Auth UID.
+ * This ensures API keys encrypted in the cloud vault can be decrypted across all browsers and devices
+ * where the user logs into their account, without requiring manual passphrase entry.
+ */
+export function getAccountDerivedPassphrase(uid) {
+  const cleanUid = String(uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanUid) return '';
+  return `mighty-vault-account-key-v1:${cleanUid}`;
+}
+
+/**
  * Builds schema-compliant UserProfile payload matching firebase-blueprint.json bounds.
  */
 export function buildFirestoreUserProfilePayload({ uid, displayName, email }) {

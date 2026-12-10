@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Strict Ownership & PII Isolation (`/users/{userId}`)**:
-   - Only an authenticated, email-verified user (`request.auth.uid == userId` and `request.auth.token.email_verified == true`) or verified admin (`MojangArcher27@gmail.com` with `email_verified == true`) can read or write `/users/{userId}`.
+   - Only an authenticated account owner (`request.auth.uid == userId`) or verified admin (`MojangArcher27@gmail.com` with `email_verified == true`) can read or write `/users/{userId}` and `/users/{userId}/vault/{vaultDocId}`.
    - Cross-user `list` queries on `/users` are denied (`allow list: if false;` for standard users, only `isAdmin()` or strictly owner-scoped).
    - Self-registration MUST enforce `role == 'user'` — users cannot self-assign `role == 'admin'` on creation or escalate `role` on update.
 2. **Master Gate & Subcollection Sync (`/users/{userId}/vault/{vaultDocId}`)**:
@@ -16,7 +16,7 @@
 ## 2. The "Dirty Dozen" Adversarial Payloads (Expected: `PERMISSION_DENIED`)
 1. **Unauthenticated read on `/users/uid1`**: No `request.auth`.
 2. **Cross-user read on `/users/uid2` by `uid1`**: Violates `isOwner(userId)`.
-3. **Unverified email create on `/users/uid1`**: `email_verified == false` fails `isVerifiedUser()`.
+3. **Unverified non-admin access to `/admins/admin1`**: `email_verified == false` fails `isVerifiedUser()`.
 4. **Privilege escalation on `/users/uid1` create**: `role: "admin"` by non-admin fails `data.role == 'user'`.
 5. **Privilege escalation on `/users/uid1` update**: Mutating `role` from `"user"` to `"admin"` fails `affectedKeys().hasOnly(['displayName', 'updatedAt'])`.
 6. **Shadow/Ghost field on `/users/uid1` create**: Adding `isVerified: true` fails `keys().hasOnly(...)`.

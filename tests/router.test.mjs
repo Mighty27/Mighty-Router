@@ -40,6 +40,7 @@ import {
   mapFirebaseAuthError,
   getUserVaultStorageKey,
   getUserVaultModeStorageKey,
+  getAccountDerivedPassphrase,
   buildFirestoreUserProfilePayload,
   createFirestoreErrorInfo,
 } from '../public/router-utils.mjs';
@@ -521,7 +522,7 @@ test('validateSignUpInput and validateLoginInput enforce strict rules without de
   assert.equal(validLogin.normalized.email, 'user@mighty.ai');
 });
 
-test('mapFirebaseAuthError, per-UID storage isolation, and Firestore helpers behave accurately', () => {
+test('mapFirebaseAuthError, per-UID storage isolation, and Firestore helpers behave accurately', async () => {
   assert.match(mapFirebaseAuthError('auth/operation-not-allowed'), /Email\/Password/i);
   assert.match(mapFirebaseAuthError('auth/email-already-in-use'), /sudah terdaftar/i);
   assert.match(mapFirebaseAuthError('auth/invalid-credential'), /salah/i);
@@ -533,6 +534,18 @@ test('mapFirebaseAuthError, per-UID storage isolation, and Firestore helpers beh
   assert.notEqual(getUserVaultStorageKey('user_123'), getUserVaultStorageKey('user_abc'));
   assert.equal(getUserVaultStorageKey('../weird/uid!'), 'mighty_ai_router_vault_v1_weirduid');
   assert.equal(getUserVaultModeStorageKey('user_123'), 'mighty_ai_router_mode_v1_user_123');
+
+  // getAccountDerivedPassphrase is deterministic per account UID and empty for empty UID
+  assert.equal(getAccountDerivedPassphrase('user_123'), 'mighty-vault-account-key-v1:user_123');
+  assert.equal(getAccountDerivedPassphrase('user_456'), 'mighty-vault-account-key-v1:user_456');
+  assert.notEqual(getAccountDerivedPassphrase('user_123'), getAccountDerivedPassphrase('user_456'));
+  assert.equal(getAccountDerivedPassphrase(''), '');
+
+  // Envelope encrypted with account passphrase can be decrypted deterministically across devices
+  const accountPass = getAccountDerivedPassphrase('user_123');
+  const accountVaultEnvelope = await encryptVaultData({ testKey: 'sk-secret-account-99' }, accountPass);
+  const decryptedAccountVault = await decryptVaultData(accountVaultEnvelope, accountPass);
+  assert.equal(decryptedAccountVault.testKey, 'sk-secret-account-99');
 
   const profile = buildFirestoreUserProfilePayload({
     uid: 'uid-999',

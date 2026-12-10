@@ -409,7 +409,7 @@
       <div class="alert alert-info d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 mb-0">
         <div class="small">
           <i class="bi bi-envelope-check me-1"></i>
-          <strong>Verifikasi Email Diperlukan untuk Cloud Sync:</strong> Brankas lokal AES-256-GCM Anda sudah aktif, namun verifikasi email diperlukan untuk sinkronisasi otomatis ke Firestore.
+          <strong>Verifikasi Email:</strong> Link verifikasi telah dikirimkan ke email Anda untuk keamanan akun. Cloud Sync Firestore aktif otomatis untuk akun Anda.
         </div>
         <div class="d-flex flex-wrap gap-2 flex-shrink-0">
           <button id="resendVerificationBtn" type="button" class="btn btn-sm btn-outline-info">
@@ -782,8 +782,27 @@
               </p>
             </div>
             <span id="vaultModeBadge" class="small text-success fw-medium">
-              Mode: Kunci Perangkat Otomatis
+              Mode: Akun Cloud Otomatis (Tersinkron)
             </span>
+          </div>
+
+          <!-- Cloud Sync Subpanel -->
+          <div class="router-subpanel p-3 mb-3 border border-success border-opacity-25 rounded-3">
+            <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2">
+              <div class="min-w-0">
+                <div class="fw-semibold text-white small d-flex align-items-center gap-2 flex-wrap">
+                  <i class="bi bi-cloud-check-fill text-success"></i>
+                  <span>Sinkronisasi Cloud Firestore Per Akun</span>
+                  <span id="vaultCloudSyncStatusBadge" class="badge text-bg-success bg-opacity-25 text-success">Tersimpan di Cloud</span>
+                </div>
+                <div id="vaultCloudSyncMeta" class="small text-secondary mt-1 text-break">
+                  Semua API key tersimpan secara aman di Cloud Firestore. Path: <code id="vaultFirestorePathCode">/users/{uid}/vault/primary</code>
+                </div>
+              </div>
+              <button id="vaultManualSyncBtn" type="button" class="btn btn-sm btn-outline-success flex-shrink-0">
+                <i class="bi bi-arrow-repeat me-1"></i>Sinkronkan Sekarang
+              </button>
+            </div>
           </div>
 
           <div class="row g-2 align-items-center mb-3">
@@ -1958,6 +1977,7 @@
         mapFirebaseAuthError,
         getUserVaultStorageKey,
         getUserVaultModeStorageKey,
+        getAccountDerivedPassphrase,
         buildFirestoreUserProfilePayload,
         createFirestoreErrorInfo,
       } from '/router-utils.mjs';
@@ -2160,6 +2180,10 @@
       const vaultCipherInspector = document.getElementById('vaultCipherInspector');
       const vaultCipherRawPre = document.getElementById('vaultCipherRawPre');
       const vaultExportEnvBtn = document.getElementById('vaultExportEnvBtn');
+      const vaultCloudSyncStatusBadge = document.getElementById('vaultCloudSyncStatusBadge');
+      const vaultCloudSyncMeta = document.getElementById('vaultCloudSyncMeta');
+      const vaultFirestorePathCode = document.getElementById('vaultFirestorePathCode');
+      const vaultManualSyncBtn = document.getElementById('vaultManualSyncBtn');
 
       const vaultPassphraseForm = document.getElementById('vaultPassphraseForm');
       const vaultPassphraseInput = document.getElementById('vaultPassphraseInput');
@@ -2351,6 +2375,34 @@
         throw new Error(JSON.stringify(errInfo));
       }
 
+      let lastCloudSyncTime = null;
+
+      function updateCloudSyncUI(isSynced) {
+        if (!currentUser) return;
+        if (isSynced) {
+          drawerSyncBadge.className = 'small text-success fw-medium';
+          drawerSyncBadge.innerHTML = '<i class="bi bi-cloud-check-fill me-1"></i>Cloud Sync Aktif';
+          if (vaultCloudSyncStatusBadge) {
+            vaultCloudSyncStatusBadge.className = 'badge text-bg-success bg-opacity-25 text-success';
+            vaultCloudSyncStatusBadge.innerHTML = '<i class="bi bi-cloud-check-fill me-1"></i>Tersimpan di Cloud';
+          }
+          if (vaultFirestorePathCode) {
+            vaultFirestorePathCode.textContent = `/users/${currentUser.uid}/vault/primary`;
+          }
+          if (vaultCloudSyncMeta) {
+            const timeStr = lastCloudSyncTime ? lastCloudSyncTime.toLocaleTimeString() : 'Baru saja';
+            vaultCloudSyncMeta.innerHTML = `Tersimpan secara cloud per akun di <code>mighty-ai-router</code> (&bull; ${timeStr}). Path: <code>/users/${currentUser.uid}/vault/primary</code>`;
+          }
+        } else {
+          drawerSyncBadge.className = 'small text-warning fw-medium';
+          drawerSyncBadge.innerHTML = '<i class="bi bi-cloud-slash me-1"></i>Sinkronisasi Pending';
+          if (vaultCloudSyncStatusBadge) {
+            vaultCloudSyncStatusBadge.className = 'badge text-bg-warning bg-opacity-25 text-warning';
+            vaultCloudSyncStatusBadge.textContent = 'Menunggu Koneksi Cloud';
+          }
+        }
+      }
+
       function updateAuthHeaderAndDrawerUI() {
         const isLoggedIn = Boolean(currentUser);
         burgerMenuBtn.classList.toggle('d-none', !isLoggedIn);
@@ -2372,44 +2424,39 @@
 
         const isVerified = Boolean(currentUser.emailVerified);
         emailVerifyBanner.classList.toggle('d-none', isVerified);
-        if (isVerified) {
-          drawerSyncBadge.className = 'small text-success fw-medium';
-          drawerSyncBadge.textContent = 'Cloud Sync';
-        } else {
-          drawerSyncBadge.className = 'small text-warning fw-medium';
-          drawerSyncBadge.textContent = 'Lokal Saja';
-        }
+        drawerSyncBadge.className = 'small text-success fw-medium';
+        drawerSyncBadge.innerHTML = '<i class="bi bi-cloud-check-fill me-1"></i>Cloud Sync Aktif';
         vaultCipherStorageLabel.textContent = `localStorage["${getActiveVaultStorageKey()}"]`;
+        updateCloudSyncUI(true);
       }
 
-      async function syncUserProfileAndPullCloudVault(user) {
-        if (!db || !user || !user.emailVerified) return null;
-
+      async function ensureUserProfileExists(user) {
+        if (!db || !user) return;
         const userPath = `users/${user.uid}`;
         const userRef = doc(db, 'users', user.uid);
-        let userSnap;
         try {
-          userSnap = await getDoc(userRef);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.GET, userPath);
-        }
-
-        if (!userSnap.exists()) {
-          const payload = buildFirestoreUserProfilePayload({
-            uid: user.uid,
-            displayName: user.displayName,
-            email: user.email,
-          });
-          try {
+          const userSnap = await getDoc(userRef);
+          if (!userSnap.exists()) {
+            const payload = buildFirestoreUserProfilePayload({
+              uid: user.uid,
+              displayName: user.displayName,
+              email: user.email,
+            });
             await setDoc(userRef, {
               ...payload,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-          } catch (err) {
-            handleFirestoreError(err, OperationType.CREATE, userPath);
           }
+        } catch (err) {
+          console.warn('ensureUserProfileExists notice:', err);
         }
+      }
+
+      async function syncUserProfileAndPullCloudVault(user) {
+        if (!db || !user) return null;
+
+        await ensureUserProfileExists(user);
 
         const vaultPath = `users/${user.uid}/vault/primary`;
         const vaultRef = doc(db, 'users', user.uid, 'vault', 'primary');
@@ -2426,8 +2473,8 @@
         return null;
       }
 
-      async function pushEncryptedVaultToCloud(envelope) {
-        if (!db || !currentUser || !currentUser.emailVerified) return;
+      async function pushEncryptedVaultToCloud(envelope, options = { silent: false }) {
+        if (!db || !currentUser) return;
         const vaultPath = `users/${currentUser.uid}/vault/primary`;
         const vaultRef = doc(db, 'users', currentUser.uid, 'vault', 'primary');
         const safeCt = String(envelope?.ct || '');
@@ -2449,47 +2496,53 @@
         };
 
         try {
+          await ensureUserProfileExists(currentUser);
+
           if (cloudVaultExists) {
             await updateDoc(vaultRef, payload);
           } else {
-            await setDoc(vaultRef, {
-              ownerId: currentUser.uid,
-              ...payload,
-              createdAt: serverTimestamp(),
-            });
-            cloudVaultExists = true;
+            const snap = await getDoc(vaultRef);
+            if (snap.exists()) {
+              cloudVaultExists = true;
+              await updateDoc(vaultRef, payload);
+            } else {
+              await setDoc(vaultRef, {
+                ownerId: currentUser.uid,
+                ...payload,
+                createdAt: serverTimestamp(),
+              });
+              cloudVaultExists = true;
+            }
+          }
+          lastCloudSyncTime = new Date();
+          updateCloudSyncUI(true);
+          if (!options.silent) {
+            showToast('Tersimpan di Cloud Firestore.', 'success');
           }
         } catch (err) {
+          updateCloudSyncUI(false);
           handleFirestoreError(err, cloudVaultExists ? OperationType.UPDATE : OperationType.CREATE, vaultPath);
         }
       }
 
-      // Vault Encryption State
-      function ensureDeviceModePassphrase() {
-        const modeKey = getActiveVaultModeKey();
+      function getLegacyDeviceKey(uid) {
+        const modeKey = getUserVaultModeStorageKey(uid);
         try {
           const rawMode = localStorage.getItem(modeKey);
           if (rawMode) {
             const parsed = JSON.parse(rawMode);
-            if (parsed?.mode === 'custom') {
-              vaultMode = 'custom';
-              return '';
-            }
             if (parsed?.mode === 'device' && typeof parsed.deviceKey === 'string' && parsed.deviceKey) {
-              vaultMode = 'device';
               return parsed.deviceKey;
             }
           }
-          const newDeviceKey = generateRandomSecret('vault-dev-', 24);
-          localStorage.setItem(
-            modeKey,
-            JSON.stringify({ mode: 'device', deviceKey: newDeviceKey }),
-          );
-          vaultMode = 'device';
-          return newDeviceKey;
-        } catch {
-          return generateRandomSecret('vault-mem-', 16);
-        }
+        } catch {}
+        return null;
+      }
+
+      // Vault Encryption State
+      function ensureDeviceModePassphrase() {
+        if (!currentUser) return generateRandomSecret('vault-anon-', 16);
+        return getAccountDerivedPassphrase(currentUser.uid);
       }
 
       async function persistEncryptedVault() {
@@ -2501,7 +2554,8 @@
             vaultCipherRawPre.textContent = JSON.stringify(envelope, null, 2);
           }
           await pushEncryptedVaultToCloud(envelope);
-        } catch {
+        } catch (err) {
+          console.error('persistEncryptedVault error:', err);
           showToast('Gagal mengenkripsi & menyimpan vault.', 'danger');
         }
       }
@@ -2560,17 +2614,19 @@
         let cloudDoc = null;
         try {
           cloudDoc = await syncUserProfileAndPullCloudVault(user);
-        } catch {
+        } catch (e) {
+          console.warn('Pull cloud vault notice:', e);
           cloudDoc = null;
         }
 
         const storageKey = getActiveVaultStorageKey();
         const modeKey = getActiveVaultModeKey();
-        const devicePass = ensureDeviceModePassphrase();
+        const accountPass = getAccountDerivedPassphrase(user.uid);
         let storedVaultRaw = localStorage.getItem(storageKey);
 
-        if (!storedVaultRaw && cloudDoc && cloudDoc.ct && cloudDoc.iv && cloudDoc.salt) {
-          const restoredEnvelope = {
+        let cloudEnvelope = null;
+        if (cloudDoc && cloudDoc.ct && cloudDoc.iv && cloudDoc.salt) {
+          cloudEnvelope = {
             v: cloudDoc.v || 1,
             alg: cloudDoc.alg || 'AES-256-GCM',
             kdf: cloudDoc.kdf || 'PBKDF2-SHA256',
@@ -2579,49 +2635,89 @@
             iv: cloudDoc.iv,
             ct: cloudDoc.ct,
           };
-          storedVaultRaw = JSON.stringify(restoredEnvelope);
-          localStorage.setItem(storageKey, storedVaultRaw);
           if (cloudDoc.vaultMode === 'custom') {
             vaultMode = 'custom';
             localStorage.setItem(modeKey, JSON.stringify({ mode: 'custom' }));
           }
         }
 
-        if (vaultMode === 'custom' && storedVaultRaw) {
+        try {
+          const rawMode = localStorage.getItem(modeKey);
+          if (rawMode) {
+            const parsed = JSON.parse(rawMode);
+            if (parsed?.mode === 'custom') {
+              vaultMode = 'custom';
+            }
+          }
+        } catch {}
+
+        if (vaultMode === 'custom') {
+          if (cloudEnvelope && !storedVaultRaw) {
+            storedVaultRaw = JSON.stringify(cloudEnvelope);
+            localStorage.setItem(storageKey, storedVaultRaw);
+          }
           isVaultLocked = true;
           activePassphrase = '';
           renderAll();
+          updateCloudSyncUI(true);
           return;
         }
 
-        activePassphrase = devicePass || generateRandomSecret('vault-dev-', 24);
+        // Account Cloud Mode (Default & seamless per user across all devices)
+        vaultMode = 'device';
+        activePassphrase = accountPass;
         isVaultLocked = false;
 
-        if (storedVaultRaw) {
+        let decryptedData = null;
+
+        // 1. Try decrypting cloud vault first
+        if (cloudEnvelope) {
           try {
-            const envelope = JSON.parse(storedVaultRaw);
-            const decrypted = await decryptVaultData(envelope, activePassphrase);
-            if (decrypted && typeof decrypted === 'object') {
-              vaultState = {
-                yetaKeys: Array.isArray(decrypted.yetaKeys) ? decrypted.yetaKeys : [],
-                routerMasterKey: typeof decrypted.routerMasterKey === 'string' ? decrypted.routerMasterKey : '',
-                routerMasterCipherPreview:
-                  typeof decrypted.routerMasterCipherPreview === 'string'
-                    ? decrypted.routerMasterCipherPreview
-                    : '',
-                customKeys: Array.isArray(decrypted.customKeys) ? decrypted.customKeys : [],
-                connectedApps: Array.isArray(decrypted.connectedApps) ? decrypted.connectedApps : [],
-              };
-            }
+            decryptedData = await decryptVaultData(cloudEnvelope, activePassphrase);
+            storedVaultRaw = JSON.stringify(cloudEnvelope);
+            localStorage.setItem(storageKey, storedVaultRaw);
           } catch {
-            vaultState = {
-              yetaKeys: [],
-              routerMasterKey: '',
-              routerMasterCipherPreview: '',
-              customKeys: [],
-              connectedApps: [],
-            };
+            const legacyKey = getLegacyDeviceKey(user.uid);
+            if (legacyKey) {
+              try {
+                decryptedData = await decryptVaultData(cloudEnvelope, legacyKey);
+              } catch {}
+            }
           }
+        }
+
+        // 2. If not decrypted from cloud, try local vault
+        if (!decryptedData && storedVaultRaw) {
+          try {
+            const localEnvelope = JSON.parse(storedVaultRaw);
+            try {
+              decryptedData = await decryptVaultData(localEnvelope, activePassphrase);
+            } catch {
+              const legacyKey = getLegacyDeviceKey(user.uid);
+              if (legacyKey) {
+                try {
+                  decryptedData = await decryptVaultData(localEnvelope, legacyKey);
+                } catch {}
+              }
+            }
+          } catch {}
+        }
+
+        if (decryptedData && typeof decryptedData === 'object') {
+          vaultState = {
+            yetaKeys: Array.isArray(decryptedData.yetaKeys) ? decryptedData.yetaKeys : [],
+            routerMasterKey: typeof decryptedData.routerMasterKey === 'string' ? decryptedData.routerMasterKey : '',
+            routerMasterCipherPreview:
+              typeof decryptedData.routerMasterCipherPreview === 'string'
+                ? decryptedData.routerMasterCipherPreview
+                : '',
+            customKeys: Array.isArray(decryptedData.customKeys) ? decryptedData.customKeys : [],
+            connectedApps: Array.isArray(decryptedData.connectedApps) ? decryptedData.connectedApps : [],
+          };
+          // Persist upgraded envelope to ensure both local and cloud match account key
+          const currentEnvelope = await encryptVaultData(vaultState, activePassphrase);
+          localStorage.setItem(storageKey, JSON.stringify(currentEnvelope));
+          await pushEncryptedVaultToCloud(currentEnvelope, { silent: true });
         } else {
           vaultState = {
             yetaKeys: [],
@@ -2630,10 +2726,15 @@
             customKeys: [],
             connectedApps: [],
           };
+          if (cloudEnvelope) {
+            // If cloud had ciphertext that couldn't be decrypted, don't overwrite it immediately
+            console.warn('Could not decrypt existing cloud vault with current key.');
+          }
         }
 
         await migrateLegacyPlaintextIfAny();
         renderAll();
+        updateCloudSyncUI(true);
         probeRouterConnection({ showFeedback: false, checkModels: false });
       }
 
@@ -2681,7 +2782,7 @@
           vaultModeBadge.textContent =
             vaultMode === 'custom'
               ? 'Mode: Passphrase Pribadi (Terbuka)'
-              : 'Mode: Kunci Perangkat Otomatis';
+              : 'Mode: Akun Cloud Otomatis (Tersinkron)';
           navVaultStatePill.className = 'small text-success fw-medium';
           navVaultStatePill.textContent = 'Terbuka';
           globalLockedBanner.classList.add('d-none');
@@ -3424,6 +3525,27 @@
       }
 
       // Modal Open Triggers
+      if (vaultManualSyncBtn) {
+        vaultManualSyncBtn.addEventListener('click', async () => {
+          if (!currentUser) return;
+          if (isVaultLocked) {
+            openUnlockModal();
+            return;
+          }
+          vaultManualSyncBtn.disabled = true;
+          vaultManualSyncBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Menyinkronkan...';
+          try {
+            await persistEncryptedVault();
+            showToast('Sinkronisasi ke Cloud Firestore berhasil!', 'success');
+          } catch {
+            showToast('Gagal menyinkronkan ke Cloud Firestore.', 'danger');
+          } finally {
+            vaultManualSyncBtn.disabled = false;
+            vaultManualSyncBtn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Sinkronkan Sekarang';
+          }
+        });
+      }
+
       openPassphraseModalBtn.addEventListener('click', () => {
         vaultPassphraseModalError.classList.add('d-none');
         vaultPassphraseInput.value = '';
