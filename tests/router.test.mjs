@@ -14,6 +14,8 @@ import {
   decryptEncryptedEnvConfig,
   resolveEffectiveEnv,
   resetRuntimeTelemetry,
+  resetRuntimeGatewayPools,
+  deriveGatewayPoolIdServer,
 } from '../netlify/functions/chat.mjs';
 import {
   normalizeBaseUrl as clientNormalizeBaseUrl,
@@ -43,6 +45,7 @@ import {
   getAccountDerivedPassphrase,
   buildFirestoreUserProfilePayload,
   createFirestoreErrorInfo,
+  deriveGatewayPoolId,
 } from '../public/router-utils.mjs';
 import {
   ServerGatewayStore,
@@ -674,6 +677,143 @@ test('ServerGatewayStore persists encrypted pools and routes external apps witho
     }
   }
 });
+
+test('Netlify Function handles /api/gateway/sync and cold-start Cloud Gateway Pool lookup', async () => {
+  resetRuntimeTelemetry();
+  resetRuntimeGatewayPools();
+
+  // 1. Unauthenticated sync must return 401
+  const unauthSync = await handleRouterRequest(
+    new Request('https://my-site.netlify.app/api/gateway/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yetaKeys: [{ apiKey: 'sk-test' }] }),
+    }),
+    { env: {} },
+  );
+  assert.equal(unauthSync.status, 401);
+
+  // 2. Authenticated sync via /.netlify/functions/chat/gateway/sync succeeds and warms runtime pool
+  const mockNetlifyFetch = async (url, opts) => {
+    if (String(url).includes('identitytoolkit.googleapis.com')) {
+      return new Response(
+        JSON.stringify({ users: [{ localId: 'uid_netlify_1', email: 'net@example.com' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (String(url).startsWith('https://platform.yeta.ai/v1/chat/completions')) {
+      return new Response(
+        JSON.stringify({ id: 'net-warm', choices: [{ message: { content: 'Warm OK' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const syncRes = await handleRouterRequest(
+    new Request('https://my-site.netlify.app/.netlify/functions/chat/gateway/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer fake-firebase-id-token',
+      },
+      body: JSON.stringify({
+        routerMasterKey: '',
+        yetaKeys: [{ name: 'YETA_KEY_1', apiKey: 'sk-netlify-yeta-1', enabled: true }],
+        customKeys: [],
+      }),
+    }),
+    {
+      env: { FIREBASE_PROJECT_ID: 'mighty-ai-router', FIREBASE_WEB_API_KEY: 'test-web-key' },
+      fetchImpl: mockNetlifyFetch,
+    },
+  );
+  assert.equal(syncRes.status, 200);
+  const syncJson = await syncRes.json();
+  assert.equal(syncJson.ok, true);
+  assert.equal(syncJson.runtime, 'netlify');
+  assert.equal(syncJson.activeSlotsCount, 1);
+
+  // Warm runtime pool serves /v1/chat/completions immediately
+  const warmChatRes = await handleRouterRequest(
+    new Request('https://my-site.netlify.app/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] }),
+    }),
+    { env: {}, fetchImpl: mockNetlifyFetch },
+  );
+  assert.equal(warmChatRes.status, 200);
+
+  // 3. Cold start Netlify recovery via Firestore /gatewayPools/{poolId} with Router Master Key
+  resetRuntimeGatewayPools();
+  const masterKey = 'sk-router-netlify-master-999';
+  const clientPoolId = await deriveGatewayPoolId(masterKey);
+  const serverPoolId = deriveGatewayPoolIdServer(masterKey);
+  assert.equal(clientPoolId, serverPoolId);
+  assert.match(clientPoolId, /^[a-f0-9]{64}$/);
+
+  const cloudEnvelope = await encryptVaultData(
+    {
+      routerMasterKey: masterKey,
+      yetaKeys: [{ name: 'YETA_KEY_CLOUD', apiKey: 'sk-yeta-cloud-coldstart', enabled: true }],
+      customKeys: [],
+    },
+    masterKey,
+  );
+
+  let upstreamAuthSeen = '';
+  const coldStartFetch = async (url, opts) => {
+    const urlStr = String(url);
+    if (urlStr.includes(`/documents/gatewayPools/${serverPoolId}`)) {
+      return new Response(
+        JSON.stringify({
+          fields: {
+            ownerId: { stringValue: 'uid_netlify_1' },
+            v: { integerValue: String(cloudEnvelope.v) },
+            alg: { stringValue: cloudEnvelope.alg },
+            kdf: { stringValue: cloudEnvelope.kdf },
+            iter: { integerValue: String(cloudEnvelope.iter) },
+            salt: { stringValue: cloudEnvelope.salt },
+            iv: { stringValue: cloudEnvelope.iv },
+            ct: { stringValue: cloudEnvelope.ct },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (urlStr === 'https://platform.yeta.ai/v1/chat/completions') {
+      upstreamAuthSeen = opts?.headers?.Authorization || '';
+      return new Response(
+        JSON.stringify({ id: 'cloud-ok', choices: [{ message: { content: 'Cold-start OK' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('unexpected url: ' + urlStr, { status: 404 });
+  };
+
+  const coldStartRes = await handleRouterRequest(
+    new Request('https://my-site.netlify.app/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${masterKey}`,
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v4.1-flash-uncensored',
+        messages: [{ role: 'user', content: 'Generate soal' }],
+      }),
+    }),
+    {
+      env: { FIREBASE_PROJECT_ID: 'mighty-ai-router', FIREBASE_WEB_API_KEY: 'test-web-key' },
+      fetchImpl: coldStartFetch,
+    },
+  );
+  assert.equal(coldStartRes.status, 200);
+  assert.equal(upstreamAuthSeen, 'Bearer sk-yeta-cloud-coldstart');
+  resetRuntimeGatewayPools();
+});
+
 
 
 

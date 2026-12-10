@@ -12,6 +12,10 @@
    - `createdAt == request.time` on create and `createdAt == existing().createdAt` on update.
    - `updatedAt == request.time` on create and update.
    - All writes validate exact key sets (`hasAll` + `hasOnly`), string `.size()` bounds, integer bounds, and `^[a-zA-Z0-9_\-]+$` ID regex.
+4. **Master-Key Encrypted Gateway Pool (`/gatewayPools/{poolId}`)**:
+   - `poolId` MUST be a 64-character SHA-256 hex digest (`^[a-f0-9]{64}$`). `allow list: if false;` prevents any enumeration.
+   - Only `get` is permitted for valid 64-char hex SHA-256 IDs so serverless Netlify Functions can fetch the AES-256-GCM encrypted payload (which contains zero PII and is only decryptable with the raw Router Master Key).
+   - `create`, `update`, and `delete` strictly require owner authentication (`ownerId == request.auth.uid`), valid parent `/users/{uid}` document, and immutable `ownerId`/`createdAt`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Expected: `PERMISSION_DENIED`)
 1. **Unauthenticated read on `/users/uid1`**: No `request.auth`.
@@ -25,4 +29,5 @@
 9. **Oversized `displayName` on `/users/uid1` update**: 500-char string fails `size() <= 80`.
 10. **ID Poisoning on `/users/..evil/vault/primary`**: Non-alphanumeric ID fails `isValidId()`.
 11. **Orphaned vault write on `/users/uid1/vault/primary`**: Parent `/users/uid1` does not exist, fails Master Gate `exists(...)`.
-12. **Vault algorithm tampering / ciphertext overflow**: `alg: "NONE"` or `ct.size() > 120000` fails `isValidEncryptedVault()`.
+12. **Vault algorithm tampering / ciphertext overflow**: `alg: "NONE"` or `ct.size() > 120000` fails `isValidEncryptedVault()` and `isValidGatewayPool()`.
+13. **Cross-owner overwrite / list enumeration on `/gatewayPools`**: `list` is denied (`if false`) and updating another owner's `poolId` fails `isOwner(existing().ownerId)`.

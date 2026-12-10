@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const DEFAULT_BASE_URL = 'https://platform.yeta.ai/v1';
 
@@ -19,6 +21,12 @@ const runtimeTelemetry = {
   connectedClients: new Map(),
 };
 
+const runtimeGatewayPools = new Map();
+
+export function resetRuntimeGatewayPools() {
+  runtimeGatewayPools.clear();
+}
+
 export function resetRuntimeTelemetry() {
   runtimeTelemetry.lastModelUsed = '';
   runtimeTelemetry.lastSlotUsed = '';
@@ -27,6 +35,7 @@ export function resetRuntimeTelemetry() {
   runtimeTelemetry.totalTokens = 0;
   runtimeTelemetry.slotStats.clear();
   runtimeTelemetry.connectedClients.clear();
+  runtimeGatewayPools.clear();
 }
 
 export function isQuotaExhaustedError(status, message = '') {
@@ -326,6 +335,276 @@ export async function resolveEffectiveEnv(env = process.env) {
   return baseEnv;
 }
 
+let cachedFirebaseConfig = null;
+
+export function loadFirebaseConfigSafely(env = process.env) {
+  const envProjectId = typeof env?.FIREBASE_PROJECT_ID === 'string' ? env.FIREBASE_PROJECT_ID.trim() : '';
+  const envApiKey = typeof env?.FIREBASE_WEB_API_KEY === 'string' ? env.FIREBASE_WEB_API_KEY.trim() : '';
+  const envDatabaseId =
+    typeof env?.FIREBASE_DATABASE_ID === 'string' ? env.FIREBASE_DATABASE_ID.trim() : '';
+
+  if (envProjectId && envApiKey) {
+    return {
+      projectId: envProjectId,
+      apiKey: envApiKey,
+      firestoreDatabaseId: envDatabaseId || '(default)',
+    };
+  }
+
+  if (cachedFirebaseConfig) {
+    return cachedFirebaseConfig;
+  }
+
+  const candidatePaths = [];
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      candidatePaths.push(new URL('../../firebase-applet-config.json', import.meta.url));
+      candidatePaths.push(new URL('../../public/firebase-applet-config.json', import.meta.url));
+    }
+  } catch {
+    // Ignore if bundled to CommonJS
+  }
+  candidatePaths.push(
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'public', 'firebase-applet-config.json'),
+    '/var/task/firebase-applet-config.json',
+    '/var/task/public/firebase-applet-config.json',
+  );
+
+  for (const candidate of candidatePaths) {
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.projectId && parsed.apiKey) {
+        cachedFirebaseConfig = {
+          projectId: String(parsed.projectId).trim(),
+          apiKey: String(parsed.apiKey).trim(),
+          firestoreDatabaseId: String(parsed.firestoreDatabaseId || '(default)').trim() || '(default)',
+        };
+        return cachedFirebaseConfig;
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+
+  return { projectId: '', apiKey: '', firestoreDatabaseId: '(default)' };
+}
+
+export function deriveGatewayPoolIdServer(routerMasterKey) {
+  const cleanKey = String(routerMasterKey || '').trim();
+  if (!cleanKey) return '';
+  return crypto.createHash('sha256').update(`mighty-gateway-id:${cleanKey}`).digest('hex');
+}
+
+export async function verifyFirebaseIdTokenServer(idToken, { apiKey, fetchImpl = fetch } = {}) {
+  const cleanToken = String(idToken || '').trim();
+  const cleanApiKey = String(apiKey || '').trim();
+  if (!cleanToken || !cleanApiKey) return null;
+
+  try {
+    const res = await fetchImpl(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cleanApiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: cleanToken }),
+      },
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const user = Array.isArray(data?.users) ? data.users[0] : null;
+    if (!user?.localId) return null;
+    return {
+      uid: String(user.localId),
+      email: String(user.email || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSyncedGatewayBundle(uid, body = {}) {
+  const safeUid = String(uid || '').trim().slice(0, 128);
+  const routerMasterKey =
+    typeof body.routerMasterKey === 'string' ? body.routerMasterKey.trim().slice(0, 256) : '';
+
+  const yetaKeys = Array.isArray(body.yetaKeys)
+    ? body.yetaKeys
+        .filter((item) => item && item.enabled !== false && typeof item.apiKey === 'string' && item.apiKey.trim())
+        .slice(0, 100)
+        .map((item, idx) => ({
+          name: String(item.name || `YETA_KEY_${idx + 1}`).trim().slice(0, 80),
+          apiKey: item.apiKey.trim(),
+          enabled: true,
+        }))
+    : [];
+
+  const customKeys = Array.isArray(body.customKeys)
+    ? body.customKeys
+        .filter((item) => item && item.enabled !== false && typeof item.apiKey === 'string' && item.apiKey.trim())
+        .slice(0, 100)
+        .map((item, idx) => {
+          const baseUrl = normalizeBaseUrl(item.baseUrl || DEFAULT_BASE_URL);
+          if (!baseUrl) return null;
+          return {
+            name: String(item.name || `Custom-${idx + 1}`).trim().slice(0, 80),
+            baseUrl,
+            apiKey: item.apiKey.trim(),
+            modelOverride: typeof item.modelOverride === 'string' ? item.modelOverride.trim().slice(0, 120) : '',
+            enabled: true,
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  return {
+    uid: safeUid,
+    routerMasterKey,
+    yetaKeys,
+    customKeys,
+    updatedAt: Number(body.updatedAt) || Date.now(),
+  };
+}
+
+function mergeBundleIntoEnv(baseEnv, bundle) {
+  const nextEnv = { ...(baseEnv || {}) };
+  if (bundle.routerMasterKey && !nextEnv.ROUTER_MASTER_KEY) {
+    nextEnv.ROUTER_MASTER_KEY = bundle.routerMasterKey;
+  }
+  bundle.yetaKeys.forEach((item, idx) => {
+    const keyName = `YETA_KEY_CLOUD_${idx + 1}`;
+    if (!nextEnv[keyName]) {
+      nextEnv[keyName] = item.apiKey;
+    }
+  });
+  if (bundle.customKeys.length > 0) {
+    let existing = [];
+    if (typeof nextEnv.CUSTOM_KEYS_JSON === 'string' && nextEnv.CUSTOM_KEYS_JSON.trim()) {
+      try {
+        const parsed = JSON.parse(nextEnv.CUSTOM_KEYS_JSON);
+        if (Array.isArray(parsed)) existing = parsed;
+      } catch {
+        existing = [];
+      }
+    }
+    nextEnv.CUSTOM_KEYS_JSON = JSON.stringify([...existing, ...bundle.customKeys]);
+  }
+  return nextEnv;
+}
+
+function hasAnyEnvKeys(env = {}) {
+  if (Object.keys(env).some((k) => /^YETA_KEY_/i.test(k) && String(env[k] || '').trim())) {
+    return true;
+  }
+  return typeof env.CUSTOM_KEYS_JSON === 'string' && Boolean(env.CUSTOM_KEYS_JSON.trim());
+}
+
+function safeTimingEqual(aStr, bStr) {
+  const a = Buffer.from(String(aStr || ''), 'utf8');
+  const b = Buffer.from(String(bStr || ''), 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function resolveRuntimeCacheEnv(baseEnv, authHeader = '') {
+  if (runtimeGatewayPools.size === 0) return { ...(baseEnv || {}) };
+  const now = Date.now();
+  const entries = Array.from(runtimeGatewayPools.values()).filter(
+    (entry) => !entry.cloudCachedAt || now - entry.cloudCachedAt < 30000,
+  );
+  if (entries.length === 0) return { ...(baseEnv || {}) };
+  const match = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
+  const bearerToken = match ? match[1].trim() : '';
+
+  if (bearerToken) {
+    const matched = entries.find(
+      (entry) => entry.routerMasterKey && safeTimingEqual(bearerToken, entry.routerMasterKey),
+    );
+    if (matched) {
+      return mergeBundleIntoEnv(baseEnv, matched);
+    }
+  }
+
+  if (hasAnyEnvKeys(baseEnv)) {
+    return { ...(baseEnv || {}) };
+  }
+
+  const openPools = entries
+    .filter((entry) => !entry.routerMasterKey && (entry.yetaKeys.length > 0 || entry.customKeys.length > 0))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+  if (openPools.length > 0) {
+    return mergeBundleIntoEnv(baseEnv, openPools[0]);
+  }
+
+  return { ...(baseEnv || {}) };
+}
+
+function extractFirestoreFieldValue(fieldObj) {
+  if (!fieldObj || typeof fieldObj !== 'object') return undefined;
+  if ('stringValue' in fieldObj) return String(fieldObj.stringValue);
+  if ('integerValue' in fieldObj) return Number(fieldObj.integerValue);
+  if ('doubleValue' in fieldObj) return Number(fieldObj.doubleValue);
+  if ('booleanValue' in fieldObj) return Boolean(fieldObj.booleanValue);
+  return undefined;
+}
+
+export async function fetchCloudGatewayPoolEnv({
+  baseEnv = {},
+  authHeader = '',
+  fetchImpl = fetch,
+} = {}) {
+  const match = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(.+)$/i) : null;
+  const bearerToken = match ? match[1].trim() : '';
+  if (!bearerToken) return null;
+
+  const fbConfig = loadFirebaseConfigSafely(baseEnv);
+  if (!fbConfig.projectId) return null;
+
+  const poolId = deriveGatewayPoolIdServer(bearerToken);
+  if (!poolId) return null;
+
+  const dbId = fbConfig.firestoreDatabaseId || '(default)';
+  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    fbConfig.projectId,
+  )}/databases/${encodeURIComponent(dbId)}/documents/gatewayPools/${poolId}`;
+
+  try {
+    const res = await fetchImpl(docUrl, { method: 'GET' });
+    if (!res.ok) return null;
+    const doc = await res.json();
+    const fields = doc?.fields;
+    if (!fields || typeof fields !== 'object') return null;
+
+    const envelope = {
+      v: extractFirestoreFieldValue(fields.v) || 1,
+      alg: extractFirestoreFieldValue(fields.alg) || 'AES-256-GCM',
+      kdf: extractFirestoreFieldValue(fields.kdf) || 'PBKDF2-SHA256',
+      iter: extractFirestoreFieldValue(fields.iter) || 100000,
+      salt: extractFirestoreFieldValue(fields.salt) || '',
+      iv: extractFirestoreFieldValue(fields.iv) || '',
+      ct: extractFirestoreFieldValue(fields.ct) || '',
+    };
+
+    const decrypted = await decryptEncryptedEnvConfig(JSON.stringify(envelope), bearerToken);
+    if (!decrypted) return null;
+
+    const bundle = normalizeSyncedGatewayBundle(
+      extractFirestoreFieldValue(fields.ownerId) || `cloud_${poolId.slice(0, 12)}`,
+      decrypted,
+    );
+    if (!bundle.routerMasterKey) {
+      bundle.routerMasterKey = bearerToken;
+    }
+    bundle.cloudCachedAt = Date.now();
+    runtimeGatewayPools.set(bundle.uid, bundle);
+    return mergeBundleIntoEnv(baseEnv, bundle);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Combines key slots from 3 sources:
  * 1) Dynamic YETA_KEY_* environment variables
@@ -405,8 +684,17 @@ export function isAuthorizedRequest(authHeader, env = process.env) {
 export function extractSubpath(urlString, method = 'POST') {
   try {
     const parsed = new URL(urlString, 'http://localhost');
+    const explicitEndpoint = parsed.searchParams.get('endpoint');
+    if (explicitEndpoint === 'gateway/sync') return '/gateway/sync';
+    if (explicitEndpoint === 'status') return '/status';
+    if (explicitEndpoint === 'models') return '/models';
+    if (explicitEndpoint === 'chat/completions') return '/chat/completions';
+
     const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
 
+    if (pathname.endsWith('/gateway/sync')) {
+      return '/gateway/sync';
+    }
     if (pathname.endsWith('/status') || pathname.endsWith('/dashboard-status')) {
       return '/status';
     }
@@ -422,11 +710,6 @@ export function extractSubpath(urlString, method = 'POST') {
     if (pathname.startsWith('/.netlify/functions/chat/')) {
       return pathname.slice('/.netlify/functions/chat'.length);
     }
-
-    const explicitEndpoint = parsed.searchParams.get('endpoint');
-    if (explicitEndpoint === 'status') return '/status';
-    if (explicitEndpoint === 'models') return '/models';
-    if (explicitEndpoint === 'chat/completions') return '/chat/completions';
 
     return method.toUpperCase() === 'GET' ? '/models' : '/chat/completions';
   } catch {
@@ -489,8 +772,79 @@ export async function handleRouterRequest(req, { env = process.env, fetchImpl = 
     });
   }
 
-  const effectiveEnv = await resolveEffectiveEnv(env);
+  const subpath = extractSubpath(req.url, method);
   const authHeader = req.headers.get('authorization') || '';
+
+  if (subpath === '/gateway/sync') {
+    if (method !== 'POST') {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Method not allowed. Gunakan POST untuk /api/gateway/sync.',
+        },
+        405,
+      );
+    }
+
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const idToken = match ? match[1].trim() : '';
+    if (!idToken) {
+      return jsonResponse({ ok: false, error: 'Missing Firebase ID token.' }, 401);
+    }
+
+    const fbConfig = loadFirebaseConfigSafely(env);
+    const verifiedUser = await verifyFirebaseIdTokenServer(idToken, {
+      apiKey: fbConfig.apiKey,
+      fetchImpl,
+    });
+    if (!verifiedUser) {
+      return jsonResponse({ ok: false, error: 'Invalid or expired Firebase ID token.' }, 401);
+    }
+
+    let parsed = {};
+    try {
+      const rawText = await req.text();
+      parsed = rawText.trim() ? JSON.parse(rawText) : {};
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body.' }, 400);
+    }
+
+    const saved = normalizeSyncedGatewayBundle(verifiedUser.uid, parsed);
+    runtimeGatewayPools.set(saved.uid, saved);
+    const activeSlotsCount = saved.yetaKeys.length + saved.customKeys.length;
+
+    return jsonResponse({
+      ok: true,
+      uid: verifiedUser.uid,
+      runtime: 'netlify',
+      activeSlotsCount,
+      masterKeyConfigured: Boolean(saved.routerMasterKey),
+      durableSync: Boolean(saved.routerMasterKey),
+    });
+  }
+
+  let effectiveEnv = await resolveEffectiveEnv(env);
+  effectiveEnv = resolveRuntimeCacheEnv(effectiveEnv, authHeader);
+
+  const customKeysHeader = req.headers.get('x-custom-keys') || '';
+  const testOnlyCustom = (req.headers.get('x-test-only-custom') || '').toLowerCase() === 'true';
+
+  if (
+    !testOnlyCustom &&
+    !hasAnyEnvKeys(effectiveEnv) &&
+    !effectiveEnv.ROUTER_MASTER_KEY &&
+    /^Bearer\s+.+/i.test(authHeader)
+  ) {
+    const cloudEnv = await fetchCloudGatewayPoolEnv({
+      baseEnv: effectiveEnv,
+      authHeader,
+      fetchImpl,
+    });
+    if (cloudEnv) {
+      effectiveEnv = cloudEnv;
+    }
+  }
+
   if (!isAuthorizedRequest(authHeader, effectiveEnv)) {
     return jsonResponse(
       {
@@ -503,10 +857,6 @@ export async function handleRouterRequest(req, { env = process.env, fetchImpl = 
       401,
     );
   }
-
-  const subpath = extractSubpath(req.url, method);
-  const customKeysHeader = req.headers.get('x-custom-keys') || '';
-  const testOnlyCustom = (req.headers.get('x-test-only-custom') || '').toLowerCase() === 'true';
 
   if (subpath === '/status') {
     if (method !== 'GET') {

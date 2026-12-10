@@ -822,4 +822,15 @@ export function createFirestoreErrorInfo(error, operationType, path, currentUser
   };
 }
 
-
+/**
+ * Derives a deterministic 64-char hex SHA-256 document ID for Firestore /gatewayPools/{poolId}
+ * from a user's Router Master Key. Compatible across Web Crypto and Node.js 20+.
+ */
+export async function deriveGatewayPoolId(routerMasterKey) {
+  const cleanKey = String(routerMasterKey || '').trim();
+  if (!cleanKey) return '';
+  const cryptoApi = getWebCrypto();
+  const data = new TextEncoder().encode(`mighty-gateway-id:${cleanKey}`);
+  const hashBuffer = await cryptoApi.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer), (b) => b.toString(16).padStart(2, '0')).join('');
+}

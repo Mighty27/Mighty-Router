@@ -132,6 +132,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GatewayPoolDoc": {
+      "title": "GatewayPoolDoc",
+      "description": "AES-256-GCM encrypted active gateway key pool keyed by SHA-256 hash of the user's Router Master Key.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "v": {
+          "type": "integer",
+          "description": "Envelope format version."
+        },
+        "alg": {
+          "type": "string",
+          "enum": ["AES-256-GCM"],
+          "description": "Cipher algorithm."
+        },
+        "kdf": {
+          "type": "string",
+          "enum": ["PBKDF2-SHA256"],
+          "description": "Key derivation function."
+        },
+        "iter": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count."
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Base64 salt."
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "description": "Base64 AES-GCM IV."
+        },
+        "ct": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 120000,
+          "description": "Base64 AES-GCM ciphertext encrypted with Router Master Key."
+        },
+        "slotsCount": {
+          "type": "integer",
+          "description": "Count of active key slots in this gateway pool."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "v",
+        "alg",
+        "kdf",
+        "iter",
+        "salt",
+        "iv",
+        "ct",
+        "slotsCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -142,6 +218,10 @@
     "/users/{userId}/vault/{vaultDocId}": {
       "schema": { "$ref": "#/entities/EncryptedVaultDoc" },
       "description": "Client-encrypted AES-256-GCM vault envelope belonging to the parent user."
+    },
+    "/gatewayPools/{poolId}": {
+      "schema": { "$ref": "#/entities/GatewayPoolDoc" },
+      "description": "Master-key-encrypted gateway key pool document indexed by SHA-256(Router Master Key) for serverless Netlify runtime."
     }
   }
 }

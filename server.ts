@@ -98,8 +98,10 @@ app.post('/api/gateway/sync', async (req: ExpressRequest, res: ExpressResponse) 
     res.json({
       ok: true,
       uid: verifiedUser.uid,
+      runtime: 'node-server',
       activeSlotsCount,
       masterKeyConfigured: Boolean(saved.routerMasterKey),
+      durableSync: true,
     });
   } catch (err) {
     console.error('Gateway sync error:', err);

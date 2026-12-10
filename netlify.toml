@@ -4,12 +4,32 @@
 
 [functions]
   node_bundler = "esbuild"
+  included_files = ["firebase-applet-config.json", "public/firebase-applet-config.json"]
+
+[[redirects]]
+  from = "/api/gateway/sync"
+  to = "/.netlify/functions/chat?endpoint=gateway/sync"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/gateway/*"
+  to = "/.netlify/functions/chat/gateway/:splat"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/v1/*"
-  to = "/.netlify/functions/chat"
+  to = "/.netlify/functions/chat/:splat"
   status = 200
   force = true
+
+[[headers]]
+  for = "/api/gateway/*"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Access-Control-Allow-Headers = "Content-Type, Authorization"
+    Access-Control-Allow-Methods = "POST, OPTIONS"
 
 [[headers]]
   for = "/v1/*"

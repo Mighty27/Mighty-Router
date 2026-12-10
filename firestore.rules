@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPoolId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -100,6 +104,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGatewayPool(data, poolId) {
+      return isValidPoolId(poolId)
+        && data.keys().hasAll([
+          'ownerId', 'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct',
+          'slotsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct',
+          'slotsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.v is int
+        && data.v == 1
+        && data.alg == 'AES-256-GCM'
+        && data.kdf == 'PBKDF2-SHA256'
+        && data.iter is int
+        && data.iter >= 10000
+        && data.iter <= 1000000
+        && data.salt is string
+        && data.salt.size() >= 8
+        && data.salt.size() <= 128
+        && data.iv is string
+        && data.iv.size() >= 8
+        && data.iv.size() <= 64
+        && data.ct is string
+        && data.ct.size() >= 16
+        && data.ct.size() <= 120000
+        && data.slotsCount is int
+        && data.slotsCount >= 0
+        && data.slotsCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && request.auth.uid == adminId;
@@ -172,6 +211,32 @@ service cloud.firestore {
 
         allow delete: if isValidId(userId) && isValidId(vaultDocId) && (isOwner(userId) || isAdmin());
       }
+    }
+
+    match /gatewayPools/{poolId} {
+      allow get: if isValidPoolId(poolId);
+      allow list: if false;
+
+      allow create: if isValidPoolId(poolId)
+        && isSignedIn()
+        && isValidGatewayPool(incoming(), poolId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isValidPoolId(poolId)
+        && isSignedIn()
+        && isValidGatewayPool(incoming(), poolId)
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'v', 'alg', 'kdf', 'iter', 'salt', 'iv', 'ct', 'slotsCount', 'updatedAt'
+        ]);
+
+      allow delete: if isValidPoolId(poolId) && (isOwner(existing().ownerId) || isAdmin());
     }
   }
 }

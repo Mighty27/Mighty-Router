@@ -17,13 +17,19 @@ test('firestore.rules enforces all Eight Pillars and Dirty Dozen invariants', ()
   assert.match(rulesContent, /affectedKeys\(\)\.hasOnly\(\['displayName', 'updatedAt'\]\)/);
   assert.match(rulesContent, /resource\.data\.ownerId == request\.auth\.uid/);
   assert.match(rulesContent, /exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\)/);
+  assert.match(rulesContent, /match \/gatewayPools\/\{poolId\}/);
+  assert.match(rulesContent, /allow list: if false;/);
+  assert.match(rulesContent, /isValidGatewayPool\(incoming\(\), poolId\)/);
 });
 
-test('firebase-blueprint.json strictly aligns with UserProfile and EncryptedVaultDoc schemas', () => {
+test('firebase-blueprint.json strictly aligns with UserProfile, EncryptedVaultDoc, and GatewayPoolDoc schemas', () => {
   assert.ok(blueprint.entities.UserProfile);
   assert.ok(blueprint.entities.EncryptedVaultDoc);
+  assert.ok(blueprint.entities.GatewayPoolDoc);
   assert.ok(blueprint.firestore['/users/{userId}']);
   assert.ok(blueprint.firestore['/users/{userId}/vault/{vaultDocId}']);
+  assert.ok(blueprint.firestore['/gatewayPools/{poolId}']);
   assert.equal(blueprint.entities.UserProfile.properties.displayName.maxLength, 80);
   assert.equal(blueprint.entities.EncryptedVaultDoc.properties.ct.maxLength, 120000);
+  assert.equal(blueprint.entities.GatewayPoolDoc.properties.ct.maxLength, 120000);
 });

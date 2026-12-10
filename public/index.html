@@ -804,9 +804,14 @@
                     API key aktif Anda otomatis disinkronkan ke endpoint server agar bisa dipanggil langsung oleh web/app lain.
                   </div>
                 </div>
-                <button id="gatewaySyncNowBtn" type="button" class="btn btn-sm btn-outline-info flex-shrink-0">
-                  <i class="bi bi-arrow-repeat me-1"></i>Sinkronkan ke Server
-                </button>
+                <div class="d-flex flex-wrap gap-2 flex-shrink-0">
+                  <button id="gatewayQuickMasterBtn" type="button" class="btn btn-sm btn-info text-dark fw-semibold d-none">
+                    <i class="bi bi-key-fill me-1"></i>Buat Master Key Permanen
+                  </button>
+                  <button id="gatewaySyncNowBtn" type="button" class="btn btn-sm btn-outline-info">
+                    <i class="bi bi-arrow-repeat me-1"></i>Sinkronkan ke Server
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2049,6 +2054,7 @@
         getDocFromServer,
         setDoc,
         updateDoc,
+        deleteDoc,
         serverTimestamp,
       } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
       import {
@@ -2081,6 +2087,7 @@
         getAccountDerivedPassphrase,
         buildFirestoreUserProfilePayload,
         createFirestoreErrorInfo,
+        deriveGatewayPoolId,
       } from '/router-utils.mjs';
 
       const STORAGE_KEYS = {
@@ -2346,6 +2353,7 @@
       const gatewayAuthNoteText = document.getElementById('gatewayAuthNoteText');
       const gatewayServerSyncBadge = document.getElementById('gatewayServerSyncBadge');
       const gatewayServerSyncText = document.getElementById('gatewayServerSyncText');
+      const gatewayQuickMasterBtn = document.getElementById('gatewayQuickMasterBtn');
       const gatewaySyncNowBtn = document.getElementById('gatewaySyncNowBtn');
       const copyGatewayUrlBtn = document.getElementById('copyGatewayUrlBtn');
       const curlSnippetPre = document.getElementById('curlSnippetPre');
@@ -2720,9 +2728,26 @@
       }
 
       let lastServerGatewaySyncCount = null;
+      let lastGatewaySyncMeta = {
+        runtime: '',
+        durableSync: false,
+        cloudPoolSaved: false,
+        cloudPoolRuleWarning: false,
+        hasMaster: false,
+      };
 
-      function updateServerGatewaySyncUI({ synced = false, count = 0, error = '' } = {}) {
+      function updateServerGatewaySyncUI({
+        synced = false,
+        count = 0,
+        error = '',
+        meta = lastGatewaySyncMeta,
+      } = {}) {
         if (!gatewayServerSyncBadge || !gatewayServerSyncText) return;
+        const hasMaster = Boolean(vaultState?.routerMasterKey?.trim() || meta?.hasMaster);
+        if (gatewayQuickMasterBtn) {
+          gatewayQuickMasterBtn.classList.toggle('d-none', hasMaster);
+        }
+
         if (error) {
           gatewayServerSyncBadge.className = 'badge text-bg-warning text-dark';
           gatewayServerSyncBadge.textContent = 'Perlu Sinkronisasi';
@@ -2730,17 +2755,121 @@
           return;
         }
         if (synced && count > 0) {
+          if (meta?.runtime === 'netlify' && !hasMaster && !meta?.cloudPoolSaved) {
+            gatewayServerSyncBadge.className = 'badge text-bg-info text-dark';
+            gatewayServerSyncBadge.innerHTML = `<i class="bi bi-lightning-charge-fill me-1"></i>${count} Key (Sesi Netlify)`;
+            gatewayServerSyncText.textContent = `Tersinkron ke sesi runtime Netlify (${count} key). Klik "Buat Master Key Permanen" agar key tersimpan di Cloud Pool dan tetap aktif setelah Netlify cold-start (atau pasang ENCRYPTED_ROUTER_CONFIG di Netlify).`;
+            return;
+          }
+          if (hasMaster && meta?.cloudPoolRuleWarning && !meta?.cloudPoolSaved) {
+            gatewayServerSyncBadge.className = 'badge text-bg-warning text-dark';
+            gatewayServerSyncBadge.innerHTML = `<i class="bi bi-cloud-slash me-1"></i>${count} Key (Perlu Aturan Cloud Pool)`;
+            gatewayServerSyncText.textContent = `Gateway sesi aktif (${count} key), tetapi koleksi /gatewayPools belum diizinkan pada Firestore Rules di Firebase Console. Perbarui firestore.rules agar Netlify Serverless membaca key secara permanen.`;
+            return;
+          }
           gatewayServerSyncBadge.className = 'badge text-bg-success bg-opacity-25 text-success';
           gatewayServerSyncBadge.innerHTML = `<i class="bi bi-check-circle-fill me-1"></i>${count} Key Aktif di Server`;
-          gatewayServerSyncText.textContent = `Server gateway siap melayani request /v1/chat/completions dari web atau aplikasi eksternal Anda (${count} key aktif).`;
+          gatewayServerSyncText.textContent = meta?.cloudPoolSaved
+            ? `Server gateway & Cloud Pool siap melayani request /v1/chat/completions secara permanen (${count} key aktif, gunakan Router Master Key Anda).`
+            : `Server gateway siap melayani request /v1/chat/completions dari web atau aplikasi eksternal Anda (${count} key aktif).`;
         } else if (synced && count === 0) {
           gatewayServerSyncBadge.className = 'badge text-bg-secondary';
           gatewayServerSyncBadge.textContent = '0 Key Aktif';
-          gatewayServerSyncText.textContent = 'Tambahkan Yeta Key atau Custom Provider aktif agar web eksternal dapat menggunakan router ini.';
+          gatewayServerSyncText.textContent =
+            'Tambahkan Yeta Key atau Custom Provider aktif agar web eksternal dapat menggunakan router ini.';
         } else {
           gatewayServerSyncBadge.className = 'badge text-bg-secondary';
           gatewayServerSyncBadge.textContent = 'Menyinkronkan...';
         }
+      }
+
+      async function syncCloudGatewayPool(masterKey, activeYeta, activeCustom) {
+        if (!db || !currentUser) return { saved: false, ruleWarning: false };
+        const poolStorageKey = `mighty_ai_router_pool_id_${currentUser.uid}`;
+        const prevPoolId = localStorage.getItem(poolStorageKey) || '';
+
+        if (!masterKey) {
+          if (prevPoolId) {
+            try {
+              await deleteDoc(doc(db, 'gatewayPools', prevPoolId));
+            } catch {
+              // ignore cleanup errors
+            }
+            localStorage.removeItem(poolStorageKey);
+          }
+          return { saved: false, ruleWarning: false };
+        }
+
+        const poolId = await deriveGatewayPoolId(masterKey);
+        if (!poolId) return { saved: false, ruleWarning: false };
+
+        if (prevPoolId && prevPoolId !== poolId) {
+          try {
+            await deleteDoc(doc(db, 'gatewayPools', prevPoolId));
+          } catch {
+            // ignore old pool deletion failure
+          }
+        }
+
+        const bundle = {
+          routerMasterKey: masterKey,
+          yetaKeys: activeYeta,
+          customKeys: activeCustom,
+          updatedAt: Date.now(),
+        };
+        const envelope = await encryptVaultData(bundle, masterKey);
+        const slotsCount = Math.min(500, activeYeta.length + activeCustom.length);
+        const poolRef = doc(db, 'gatewayPools', poolId);
+        const payload = {
+          v: 1,
+          alg: 'AES-256-GCM',
+          kdf: 'PBKDF2-SHA256',
+          iter: Number(envelope.iter) || 100000,
+          salt: String(envelope.salt || '').slice(0, 128),
+          iv: String(envelope.iv || '').slice(0, 64),
+          ct: String(envelope.ct || '').slice(0, 120000),
+          slotsCount,
+          updatedAt: serverTimestamp(),
+        };
+
+        try {
+          await ensureUserProfileExists(currentUser);
+          const snap = await getDoc(poolRef);
+          if (snap.exists()) {
+            await updateDoc(poolRef, payload);
+          } else {
+            await setDoc(poolRef, {
+              ownerId: currentUser.uid,
+              ...payload,
+              createdAt: serverTimestamp(),
+            });
+          }
+          localStorage.setItem(poolStorageKey, poolId);
+          return { saved: true, ruleWarning: false };
+        } catch (err) {
+          console.warn('syncCloudGatewayPool notice:', err);
+          return { saved: false, ruleWarning: true };
+        }
+      }
+
+      async function postGatewaySyncEndpoint(endpointUrl, idToken, payloadJson) {
+        const res = await fetch(endpointUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: payloadJson,
+        });
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) {
+          throw new Error(`HTTP ${res.status} (non-JSON)`);
+        }
+        const data = await res.json();
+        if (!res.ok || data?.ok === false) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
+        return data;
       }
 
       async function syncGatewayKeysToServer({ silent = true } = {}) {
@@ -2757,42 +2886,79 @@
             modelOverride: k.modelOverride || '',
             enabled: true,
           }));
+        const masterKey = vaultState.routerMasterKey.trim();
+        const totalActiveLocal = activeYeta.length + activeCustom.length;
 
+        const payloadJson = JSON.stringify({
+          routerMasterKey: masterKey,
+          yetaKeys: activeYeta,
+          customKeys: activeCustom,
+        });
+
+        let cloudResult = { saved: false, ruleWarning: false };
+        if (masterKey) {
+          cloudResult = await syncCloudGatewayPool(masterKey, activeYeta, activeCustom);
+        } else {
+          await syncCloudGatewayPool('', [], []);
+        }
+
+        let serverData = null;
+        let httpError = '';
         try {
           const idToken = await currentUser.getIdToken();
-          const res = await fetch('/api/gateway/sync', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              routerMasterKey: vaultState.routerMasterKey.trim(),
-              yetaKeys: activeYeta,
-              customKeys: activeCustom,
-            }),
-          });
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
+          try {
+            serverData = await postGatewaySyncEndpoint('/api/gateway/sync', idToken, payloadJson);
+          } catch {
+            serverData = await postGatewaySyncEndpoint(
+              '/.netlify/functions/chat?endpoint=gateway/sync',
+              idToken,
+              payloadJson,
+            );
           }
-          const data = await res.json();
-          lastServerGatewaySyncCount = Number(data?.activeSlotsCount) || 0;
-          updateServerGatewaySyncUI({ synced: true, count: lastServerGatewaySyncCount });
+        } catch (err) {
+          httpError = err instanceof Error ? err.message : 'Gagal menghubungi endpoint gateway';
+          console.warn('syncGatewayKeysToServer warning:', err);
+        }
+
+        if (serverData || cloudResult.saved) {
+          const activeCount = serverData ? Number(serverData.activeSlotsCount) || 0 : totalActiveLocal;
+          lastServerGatewaySyncCount = activeCount;
+          lastGatewaySyncMeta = {
+            runtime: serverData?.runtime || (cloudResult.saved ? 'netlify' : ''),
+            durableSync: Boolean(serverData?.durableSync || cloudResult.saved),
+            cloudPoolSaved: cloudResult.saved,
+            cloudPoolRuleWarning: cloudResult.ruleWarning,
+            hasMaster: Boolean(masterKey),
+          };
+          updateServerGatewaySyncUI({
+            synced: true,
+            count: activeCount,
+            meta: lastGatewaySyncMeta,
+          });
           if (!silent) {
-            showToast(`Server gateway tersinkron (${lastServerGatewaySyncCount} key aktif).`, 'success');
+            if (serverData?.runtime === 'netlify' && !masterKey && !cloudResult.saved && activeCount > 0) {
+              showToast(
+                `Tersinkron ke sesi Netlify (${activeCount} key). Buat Router Master Key untuk sinkronisasi permanen!`,
+                'info',
+              );
+            } else {
+              showToast(
+                `Server gateway tersinkron (${activeCount} key aktif${cloudResult.saved ? ' • Cloud Pool aktif' : ''}).`,
+                'success',
+              );
+            }
           }
           return true;
-        } catch (err) {
-          console.warn('syncGatewayKeysToServer warning:', err);
-          updateServerGatewaySyncUI({
-            synced: false,
-            error: 'Gagal sinkronisasi ke server gateway lokal. Klik "Sinkronkan ke Server" untuk mencoba ulang.',
-          });
-          if (!silent) {
-            showToast('Gagal menyinkronkan key ke server gateway.', 'warning');
-          }
-          return false;
         }
+
+        updateServerGatewaySyncUI({
+          synced: false,
+          error: `Gagal menyinkronkan key ke server gateway (${httpError || 'endpoint tidak merespons'}). Pastikan fungsi chat Netlify ter-deploy.`,
+        });
+        if (!silent) {
+          showToast('Gagal menyinkronkan key ke server gateway.', 'warning');
+        }
+        return false;
       }
 
       async function persistEncryptedVault() {
@@ -3301,11 +3467,18 @@
         }
 
         const serverPoolCount =
-          typeof serverStatusSnapshot?.serverPoolCount === 'number'
+          typeof serverStatusSnapshot?.serverPoolCount === 'number' && serverStatusSnapshot.serverPoolCount > 0
             ? serverStatusSnapshot.serverPoolCount
             : lastServerGatewaySyncCount;
+        if (gatewayQuickMasterBtn) {
+          gatewayQuickMasterBtn.classList.toggle('d-none', hasMaster);
+        }
         if (typeof serverPoolCount === 'number') {
-          updateServerGatewaySyncUI({ synced: true, count: serverPoolCount });
+          updateServerGatewaySyncUI({
+            synced: true,
+            count: serverPoolCount,
+            meta: lastGatewaySyncMeta,
+          });
         }
 
         const curlCode = [
@@ -3338,6 +3511,38 @@
 
         curlSnippetPre.textContent = curlCode;
         jsSnippetPre.textContent = jsCode;
+      }
+
+      if (gatewayQuickMasterBtn) {
+        gatewayQuickMasterBtn.addEventListener('click', async () => {
+          if (!currentUser) return;
+          if (isVaultLocked) {
+            openUnlockModal();
+            return;
+          }
+          gatewayQuickMasterBtn.disabled = true;
+          const origHtml = gatewayQuickMasterBtn.innerHTML;
+          gatewayQuickMasterBtn.innerHTML =
+            '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Menyiapkan...';
+          startTopLoadingBar(65);
+          try {
+            const generated = generateRandomSecret('sk-router-', 24);
+            const env = await encryptVaultData({ apiKey: generated }, activePassphrase);
+            vaultState.routerMasterKey = generated;
+            vaultState.routerMasterCipherPreview = formatCipherPreview(env);
+            await persistEncryptedVault();
+            renderAll();
+            await probeRouterConnection({ showFeedback: false, checkModels: false });
+            showToast(
+              'Router Master Key dibuat & disinkronkan! Salin Master Key di menu Master Key untuk aplikasi eksternal Anda.',
+              'success',
+            );
+          } finally {
+            gatewayQuickMasterBtn.disabled = false;
+            gatewayQuickMasterBtn.innerHTML = origHtml;
+            finishTopLoadingBar();
+          }
+        });
       }
 
       if (gatewaySyncNowBtn) {
